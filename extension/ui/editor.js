@@ -636,7 +636,7 @@ function render() {
       () => profile.filters.push(createFilter()),
     ),
     footer(),
-    !isPopup && passphraseSection(),
+    ...(isPopup ? [] : [passphraseSection()]),
   );
 
   if (focused) {

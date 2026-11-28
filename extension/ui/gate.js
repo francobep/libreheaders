@@ -51,10 +51,9 @@ function passphraseProblem(first, second) {
 function passphraseForm(id, action, inputs, run) {
   const problem = h('p', { class: 'problem', role: 'alert' });
   const button = h('button', { type: 'submit', class: 'primary' }, action);
-  return h(
+  const form = h(
     'form',
     {
-      id,
       class: 'passphrase',
       onsubmit: async (event) => {
         // Nothing is ever submitted anywhere: the form only gives the Enter key its meaning.
@@ -74,6 +73,8 @@ function passphraseForm(id, action, inputs, run) {
     button,
     problem,
   );
+  form.id = id;
+  return form;
 }
 
 function setupForm() {
