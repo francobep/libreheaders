@@ -54,7 +54,11 @@ POLICY = {
         "storage.session.get",
         "storage.session.remove",
         "storage.session.set",
+        "tabs.query",
     ],
+    # The one file that may ask which tab is in front. It does so for the popup,
+    # to offer that tab's site; the address is stored only if the user adds it.
+    "tab_readers": ["ui/editor.js"],
     # What may reach the disk: one call, in one file, and what it writes is the
     # encrypted vault. Everything else the extension keeps is in memory
     # (chrome.storage.session, session rules) and gone when the browser closes.
@@ -96,7 +100,7 @@ FORBIDDEN_IN_JS = {
     r"\bXMLHttpRequest\b|\bWebSocket\b|\bEventSource\b|\bsendBeacon\b|\bWebTransport\b": "no network channel of any kind",
     r"\bchrome\s*\.\s*storage\s*\.\s*sync\b": "settings are never put in synced storage",
     r"\bdocument\s*\.\s*cookie\b|\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b": "nothing is stored outside chrome.storage",
-    r"\bchrome\s*\.\s*(scripting|debugger|cookies|history|downloads|nativeMessaging|webRequest|tabs|proxy)\b": "no browser API that reads or controls other data",
+    r"\bchrome\s*\.\s*(scripting|debugger|cookies|history|downloads|nativeMessaging|webRequest|proxy)\b": "no browser API that reads or controls other data",
 }
 
 # The header every source file starts with. (The markers stop the REUSE tool
@@ -240,6 +244,9 @@ def audit_javascript() -> None:
         if any(NOT_A_LOCAL_STATIC_IMPORT.search(line) for line in code_lines(text))
     ]
     check("modules are imported statically, from this folder only", not remote, remote)
+
+    readers = sorted(name for name, text in scripts.items() if re.search(r"\bchrome\s*\.\s*tabs\b", text))
+    check("one file asks which tab is in front, and only that", readers == POLICY["tab_readers"], readers)
 
     audit_storage({name: "\n".join(code_lines(text)) for name, text in scripts.items()})
 

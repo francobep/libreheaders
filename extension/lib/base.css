@@ -123,6 +123,90 @@ button.icon {
   padding: 3px 8px;
 }
 
+/* An on/off switch: a checkbox drawn as a track with a knob. */
+input.switch {
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  appearance: none;
+  background: var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+input.switch::before {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  content: '';
+  background: #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 30%);
+  transition: transform 0.12s;
+}
+
+input.switch:checked {
+  background: var(--accent);
+}
+
+input.switch:checked::before {
+  transform: translateX(12px);
+}
+
+input[type='checkbox']:not(.switch) {
+  accent-color: var(--accent);
+}
+
+/* A choice between a few options, shown side by side; the chosen one has class "on". */
+.segmented {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.segmented button {
+  padding: 3px 10px;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  color: var(--muted);
+}
+
+.segmented button.on {
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The small upper-case title of a section. */
+.label {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+/* A quiet box for an empty state or an explanation. */
+.callout {
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  color: var(--muted);
+}
+
 .hint {
   margin: 4px 0 0;
   color: var(--muted);

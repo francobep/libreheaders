@@ -24,9 +24,9 @@ Only the latest release gets fixes. There are no maintenance branches.
 In scope, for example:
 
 - a web page or an imported file making the extension run code, leak header values or other
-  settings, or change which profile is active;
-- headers being applied to requests that the active profile's filters do not match, or while the
-  extension is paused;
+  settings, or switch a profile on;
+- headers being applied to requests that no profile that is on covers, or while the extension is
+  paused;
 - the extension making a network request of its own;
 - any part of a profile (names, header names or values, filters) readable in a file on disk,
   other than a file you exported, or readable after locking;
@@ -37,8 +37,9 @@ In scope, for example:
 Known and documented, so not vulnerabilities on their own (see
 [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)): the stored profiles are only as hard to open as
 the passphrase is to guess; while unlocked they are readable in the browser's memory; exported
-files are not encrypted; a header with no URL filter goes to every site; a filter limits which
-requests are changed, not which page causes them.
+files are not encrypted; a profile set to "Every site" sends its headers everywhere; a site
+limits which requests are changed, not which page causes them, unless a "From pages of" row
+says so.
 
 ## How the project protects itself
 

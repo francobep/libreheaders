@@ -11,7 +11,9 @@
 
 /**
  * @typedef {'set' | 'append' | 'remove'} Op
- * @typedef {'domain' | 'url' | 'regex'} FilterKind
+ * @typedef {'domain' | 'url' | 'regex'} SiteKind
+ * @typedef {'except' | 'from'} NarrowKind
+ * @typedef {SiteKind | NarrowKind} FilterKind
  * @typedef {'requestHeaders' | 'responseHeaders'} HeaderSection
  * @typedef {HeaderSection | 'filters'} Section
  */
@@ -28,7 +30,10 @@
  */
 
 /**
- * Limits a profile to some requests.
+ * One row of "Applies to". Three kinds name a site the profile is for: a
+ * domain, a URL pattern or a regular expression. Two kinds narrow the
+ * profile down: "except" takes a domain out, and "from" limits it to requests
+ * that pages of a domain make.
  *
  * @typedef {object} FilterRow
  * @property {string} id
@@ -38,13 +43,26 @@
  */
 
 /**
+ * Where a profile applies: to the sites in its list, or to every request.
+ *
+ * @typedef {'sites' | 'all'} Scope
+ */
+
+/**
+ * A set of header changes and the sites they are for. Profiles are
+ * independent switches: any number of them can be on.
+ *
  * @typedef {object} Profile
  * @property {string} id
  * @property {string} name
- * @property {string} color  "#rrggbb", used for the toolbar badge.
+ * @property {string} color  "#rrggbb"
+ * @property {boolean} enabled
+ * @property {Scope} scope  "all" is a choice someone made, never a fallback.
+ * @property {FilterRow[]} filters  The sites are alternatives and are used
+ *   while `scope` is "sites"; with none that works, the profile applies
+ *   nowhere. The rows that narrow are used with either scope.
  * @property {HeaderRow[]} requestHeaders
  * @property {HeaderRow[]} responseHeaders
- * @property {FilterRow[]} filters  Alternatives; with none, every request matches.
  */
 
 /**
@@ -53,15 +71,21 @@
  * @typedef {object} State
  * @property {number} version
  * @property {boolean} paused  True switches every header change off.
- * @property {string} activeId  The one profile that applies.
- * @property {Profile[]} profiles  Never empty.
+ * @property {string} selectedId  The profile the editor shows. Says nothing
+ *   about which profiles are on.
+ * @property {Profile[]} profiles  Never empty. When two profiles change the
+ *   same header of the same request, the one earlier in the list wins.
  */
 
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 /** @type {readonly Op[]} */
 export const OPS = ['set', 'append', 'remove'];
+/** @type {readonly SiteKind[]} */
+export const SITE_KINDS = ['domain', 'url', 'regex'];
+/** @type {readonly NarrowKind[]} */
+export const NARROW_KINDS = ['except', 'from'];
 /** @type {readonly FilterKind[]} */
-export const FILTER_KINDS = ['domain', 'url', 'regex'];
+export const FILTER_KINDS = [...SITE_KINDS, ...NARROW_KINDS];
 export const COLORS = [
   '#0f9d8a',
   '#2f80ed',
@@ -130,12 +154,26 @@ export function createHeader() {
   return { id: newId(), enabled: true, op: 'set', name: '', value: '' };
 }
 
-/** @returns {FilterRow} */
-export function createFilter() {
-  return { id: newId(), enabled: true, kind: 'domain', value: '' };
+/**
+ * @param {FilterKind} [kind]
+ * @returns {FilterRow}
+ */
+export function createFilter(kind = 'domain') {
+  return { id: newId(), enabled: true, kind, value: '' };
 }
 
 /**
+ * @param {FilterKind} kind
+ * @returns {kind is NarrowKind}
+ */
+export function narrows(kind) {
+  return kind === 'except' || kind === 'from';
+}
+
+/**
+ * A new profile is on but has no site, so it changes nothing until someone
+ * says where it applies.
+ *
  * @param {string} name
  * @param {string} color
  * @returns {Profile}
@@ -145,9 +183,11 @@ export function createProfile(name, color) {
     id: newId(),
     name,
     color,
+    enabled: true,
+    scope: 'sites',
+    filters: [],
     requestHeaders: [createHeader()],
     responseHeaders: [],
-    filters: [],
   };
 }
 
@@ -228,16 +268,19 @@ export function normalizeProfiles(profiles, taken = new Set()) {
         typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color)
           ? color.toLowerCase()
           : COLORS[0],
+      enabled: item.enabled !== false,
+      // Only the exact word widens a profile to every site.
+      scope: item.scope === 'all' ? 'all' : 'sites',
+      filters: normalizeFilters(item.filters, taken),
       requestHeaders: normalizeHeaders(item.requestHeaders, taken),
       responseHeaders: normalizeHeaders(item.responseHeaders, taken),
-      filters: normalizeFilters(item.filters, taken),
     });
   }
   return out;
 }
 
 /**
- * Always returns a usable state: at least one profile and a valid active one.
+ * Always returns a usable state: at least one profile and a valid selected one.
  *
  * @param {unknown} raw
  * @returns {State}
@@ -246,17 +289,24 @@ export function normalizeState(raw) {
   const source = isObject(raw) ? raw : {};
   const profiles = normalizeProfiles(source.profiles);
   if (!profiles.length) profiles.push(createProfile('Profile 1', COLORS[0]));
-  const wanted = source.activeId;
-  const active = profiles.find((profile) => profile.id === wanted) ?? profiles[0];
-  return { version: STATE_VERSION, paused: source.paused === true, activeId: active.id, profiles };
+  const wanted = source.selectedId;
+  const selected = profiles.find((profile) => profile.id === wanted) ?? profiles[0];
+  return {
+    version: STATE_VERSION,
+    paused: source.paused === true,
+    selectedId: selected.id,
+    profiles,
+  };
 }
 
 /**
+ * The profile the editor shows.
+ *
  * @param {State} state
  * @returns {Profile}
  */
-export function activeProfile(state) {
-  return state.profiles.find((profile) => profile.id === state.activeId) ?? state.profiles[0];
+export function selectedProfile(state) {
+  return state.profiles.find((profile) => profile.id === state.selectedId) ?? state.profiles[0];
 }
 
 /**

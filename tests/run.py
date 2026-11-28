@@ -52,7 +52,7 @@ MARKED = PRIVATE["header name"].lower()
 REQUESTS = "[data-section=requestHeaders]"
 RESPONSES = "[data-section=responseHeaders]"
 URLS = "[data-section=filters]"
-EDITOR_IS_OPEN = "!!document.querySelector('#profile')"
+EDITOR_IS_OPEN = "!!document.querySelector('#profiles')"
 
 failures: list[str] = []
 counter = itertools.count(1)
@@ -106,14 +106,17 @@ def flt(kind: str, value: str, enabled: bool = True) -> dict:
     return {"id": f"f{next(counter)}", "enabled": enabled, "kind": kind, "value": value}
 
 
-def profile(pid: str, name: str, request=(), response=(), filters=()) -> dict:
+def profile(pid: str, name: str, request=(), response=(), filters=(), enabled: bool = True, scope: str = "") -> dict:
+    """A profile for the sites in `filters`, or for every site when there are none."""
     return {
         "id": pid,
         "name": name,
         "color": "#0f9d8a",
+        "enabled": enabled,
+        "scope": scope or ("sites" if filters else "all"),
+        "filters": list(filters),
         "requestHeaders": list(request),
         "responseHeaders": list(response),
-        "filters": list(filters),
     }
 
 
@@ -154,10 +157,25 @@ class Env:
     def problems(self) -> list[str]:
         return self.earlier + self.browser.problems
 
-    def store(self, profiles: list[dict], active: str, paused: bool = False) -> None:
+    def store(self, profiles: list[dict], selected: str, paused: bool = False) -> None:
         """Replaces the unlocked profiles, as the editor does on every edit."""
-        state = {"version": 1, "paused": paused, "activeId": active, "profiles": profiles}
+        state = {"version": 2, "paused": paused, "selectedId": selected, "profiles": profiles}
         self.editor.eval(f"chrome.storage.session.set({{state: {json.dumps(state)}}})")
+
+    def settle(self, profiles: list[dict], selected: str) -> None:
+        """Stores the profiles and returns once the browser is using exactly them.
+
+        One more profile marks every request with the number of this round. Rules are replaced
+        in one step, so when the mark arrives the rest is in force too, and a header that is
+        absent from the next request is absent because of the rules, not because of timing.
+        """
+        mark = str(next(counter))
+        self.store([*profiles, profile("mark", "Mark", [header("set", "X-Round", mark)])], selected)
+        self.until(self.one, lambda seen: seen["request"].get("x-round") == mark)
+
+    def shown(self, page: Page, expression: str, wanted: object) -> object:
+        """What an expression gives once the page has caught up; the value to compare with `wanted`."""
+        return eventually(lambda: page.eval(expression), lambda value: value == wanted)
 
     def stored_state(self):
         return self.editor.eval("chrome.storage.session.get('state').then(d => d.state)")
@@ -250,7 +268,7 @@ def first_use(t: Env) -> None:
     editor = t.editor
     check(
         "before a passphrase is chosen the editor offers nothing but to choose one",
-        editor.eval("!!document.querySelector('#setup') && !document.querySelector('#profile')"),
+        editor.eval("!!document.querySelector('#setup') && !document.querySelector('#profiles')"),
     )
     expect("...and nothing is on disk, in memory or installed", [t.disk(), t.memory(), t.rules()], [{}, {}, 0])
     t.shot(editor, "first-use.png")
@@ -276,8 +294,124 @@ def first_use(t: Env) -> None:
     expect("the vault is the only thing on disk", sorted(t.disk()), ["vault"])
 
 
+def where_it_applies(t: Env) -> None:
+    """A profile says where it applies before it changes anything. Starts from the first-use profile."""
+    editor, one, two = t.editor, t.one, t.two
+    status = "document.querySelector('#profile-status').textContent"
+    result = "document.querySelector('#try-result').textContent"
+
+    editor.type(f"{REQUESTS} .row .name", "X-First")
+    editor.type(f"{REQUESTS} .row .value", "1")
+    said = t.shown(editor, status, "Not applied anywhere yet: it has no site.")
+    expect("a new profile says that it is applied nowhere", said, "Not applied anywhere yet: it has no site.")
+    check("...and what to do about it", editor.eval("!document.querySelector('#no-sites').hidden"))
+    editor.wait("chrome.storage.session.get('state').then(d => d.state.profiles[0].requestHeaders[0].value === '1')")
+    installed = eventually(t.rules, lambda count: count > 0, timeout=1.5)
+    sent = "x-first" in t.echo(one)["request"]
+    expect("...so it installs no rule and its header goes nowhere", [installed, sent], [0, False])
+    t.shot(editor, "editor-new.png")
+
+    editor.click(f"{URLS} .add")
+    editor.type(f"{URLS} .row .value", "one.test")
+    seen = t.until(one, has("x-first"))["request"]
+    check(
+        "adding a site sends the header there and nowhere else",
+        seen.get("x-first") == "1" and "x-first" not in t.echo(two)["request"],
+        seen,
+    )
+    where = "document.querySelector('.profile-item .where').innerText"
+    expect("the list of profiles says where each one applies", t.shown(editor, where, "one.test"), "one.test")
+
+    editor.click("#scope-all")
+    seen = t.until(two, has("x-first"))["request"]
+    expect('"Every site" is chosen by hand, and only then does the header go everywhere', seen.get("x-first"), "1")
+    kept = t.stored_state()["profiles"][0]
+    check(
+        "...the sites stay in the profile for when it is narrowed again",
+        kept["scope"] == "all" and [row["value"] for row in kept["filters"]] == ["one.test"],
+        kept,
+    )
+    editor.click("#scope-sites")
+    seen = t.until(two, lacks("x-first"))["request"]
+    check('back on "Only these sites", other sites stop getting it', "x-first" not in seen, seen)
+
+    # A site given as a regular expression, checked while it is typed.
+    second = f"{URLS} .row ~ .row"
+    editor.click(f"{URLS} .add")
+    editor.type(f"{second} .kind", "regex")
+    editor.type(f"{second} .value", "(unclosed")
+    problem = editor.wait(f"document.querySelector('{second} .problem').textContent")
+    expect("a regular expression is checked while it is typed", problem, "This is not a valid RE2 regular expression.")
+    flagged = editor.wait("document.querySelector('.profile-item.flagged') && true")
+    check("...and the list points at the profile that needs a look", flagged)
+    regex = r"^http://two\.test:\d+/echo\?.*only="
+    editor.type(f"{second} .value", regex)
+    seen = t.until(two, has("x-first"), "&only=1")["request"]
+    check(
+        "a site given as a regular expression gets the header, and what it does not match does not",
+        seen.get("x-first") == "1" and "x-first" not in t.echo(two)["request"],
+        seen,
+    )
+
+    editor.type("#try-url", f"http://two.test:{t.web}/echo?only=1")
+    wanted = f'Yes: the regex "{regex}" matches.'
+    expect('"Try an address" names the site that matches', t.shown(editor, result, wanted), wanted)
+    check("...and marks its row", editor.eval(f"document.querySelector('{second}').classList.contains('matched')"))
+    editor.type("#try-url", "sub.one.test/anything")
+    wanted = 'Yes: the domain "one.test" matches.'
+    said = t.shown(editor, result, wanted)
+    expect("...takes an address without https://, and knows that a domain covers its subdomains", said, wanted)
+    editor.type("#try-url", "https://elsewhere.test/")
+    wanted = "No: none of these sites match that address."
+    expect("...and says when nothing matches", t.shown(editor, result, wanted), wanted)
+    t.shot(editor, "editor-sites.png")
+    editor.type("#try-url", "")
+
+
+def matching(t: Env) -> None:
+    """The address tester and the browser have to agree: the same sites, the same requests, both asked."""
+    hosts = {"one": "one.test", "two": "two.test", "sub": "sub.one.test"}
+    origin = {name: f"http://{host}:{t.web}" for name, host in hosts.items()}
+    pages = {"one": t.one, "two": t.two, "sub": t.sub}
+    cases = [
+        ("domain", "one.test", "one", ""),
+        ("domain", "one.test", "sub", ""),
+        ("domain", "one.test", "two", ""),
+        ("domain", "sub.one.test", "one", ""),
+        ("url", "||one.test^", "sub", ""),
+        ("url", "||one.test^", "two", ""),
+        ("url", "|http://two.test", "two", ""),
+        ("url", "|http://two.test", "one", "&next=http://two.test"),
+        ("url", "only=1|", "one", "&only=1"),
+        ("url", "only=1|", "one", "&only=12"),
+        ("url", "/ECHO?", "one", ""),
+        ("url", "test^*/echo", "two", ""),
+        ("regex", r"^http://(one|two)\.test:\d+/", "two", ""),
+        ("regex", r"^http://(one|two)\.test:\d+/", "sub", ""),
+        ("regex", r"ECHO\?n=\d+&x=[a-c]$", "one", "&x=b"),
+        ("regex", r"ECHO\?n=\d+&x=[a-c]$", "one", "&x=d"),
+    ]
+    differences = []
+    answers_by_kind: dict[str, set[bool]] = {}
+    for kind, value, site, query in cases:
+        probe = profile("probe", "Probe", SIMPLE, filters=[flt(kind, value)])
+        t.settle([probe], "probe")
+        seen = t.echo(pages[site], query)["request"]
+        address = f"{origin[site]}/echo?n={next(counter) - 1}{query}"
+        local = t.editor.eval(
+            f"import('/lib/match.js').then(m => m.profileApplies({json.dumps(probe)}, new URL({json.dumps(address)})))"
+        )
+        answers_by_kind.setdefault(kind, set()).add("x-test" in seen)
+        if ("x-test" in seen) != local["applies"] or local["why"] == "unsure":
+            differences.append((kind, value, address, "x-test" in seen, local))
+    expect(f"the address tester agrees with the browser on {len(cases)} site-and-request pairs", differences, [])
+    both = {kind: answers for kind, answers in answers_by_kind.items() if answers == {True, False}}
+    kinds = ["domain", "regex", "url"]
+    expect("(for each kind of site, some of those requests match and some do not)", sorted(both), kinds)
+
+
 def operations(t: Env) -> None:
-    """Every operation, with no URL filter."""
+    """Every operation, in a profile for every site."""
     editor = t.editor
     request = [
         header("set", "X-Test", "hello"),
@@ -343,6 +477,7 @@ def operations(t: Env) -> None:
 
 
 def filters(t: Env) -> None:
+    """The three kinds of site, as the browser applies them."""
     one, two, sub = t.one, t.two, t.sub
 
     t.store([profile("main", "Main", SIMPLE, filters=[flt("domain", "https://ONE.test/some/path")])], "main")
@@ -375,41 +510,149 @@ def filters(t: Env) -> None:
     expect("...and installs no rules", t.rules(), 0)
 
     inert = [flt("domain", "one.test", enabled=False), flt("domain", "  ")]
-    t.store([profile("main", "Main", SIMPLE, filters=inert)], "main")
-    expect(
-        "disabled and blank filters do not restrict",
-        t.until(two, has("x-test"))["request"].get("x-test"),
-        "hello",
+    t.settle([profile("main", "Main", SIMPLE, filters=inert)], "main")
+    check(
+        "a profile whose sites are all switched off or blank applies nowhere either",
+        "x-test" not in t.echo(one)["request"] and "x-test" not in t.echo(two)["request"],
     )
 
 
-def profiles_and_pause(t: Env) -> None:
-    both = [profile("main", "Main", SIMPLE), profile("alt", "Alt", [header("set", "X-Alt", "1")])]
-    t.store(both, "alt")
-    seen = t.until(t.one, has("x-alt"))["request"]
-    check("only the active profile applies", seen.get("x-alt") == "1" and "x-test" not in seen, seen)
+def narrowing(t: Env) -> None:
+    """Rows that narrow a profile: domains left out, and requests limited to those that certain pages make."""
+    editor, one, two, sub = t.editor, t.one, t.two, t.sub
+    result = "document.querySelector('#try-result').textContent"
 
-    t.store(both, "alt", paused=True)
-    check("pausing stops every change", "x-alt" not in t.until(t.one, lacks("x-alt"))["request"])
+    everywhere = profile("main", "Main", SIMPLE, filters=[flt("except", "two.test")], scope="all")
+    t.settle([everywhere], "main")
+    check(
+        "a profile for every site leaves an excepted domain out",
+        "x-test" in t.echo(one)["request"] and "x-test" not in t.echo(two)["request"],
+    )
+    holed = profile("main", "Main", SIMPLE, filters=[flt("domain", "one.test"), flt("except", "sub.one.test")])
+    t.settle([holed], "main")
+    check(
+        "an exception also cuts a hole in a site that is listed",
+        "x-test" in t.echo(one)["request"] and "x-test" not in t.echo(sub)["request"],
+    )
+    editor.type("#try-url", "sub.one.test/page")
+    wanted = 'No: "sub.one.test" is left out.'
+    expect('"Try an address" says which row leaves an address out', t.shown(editor, result, wanted), wanted)
+
+    limited = profile("main", "Main", SIMPLE, filters=[flt("domain", "two.test"), flt("from", "one.test")])
+    t.settle([limited], "main")
+    target = f"http://two.test:{t.web}/echo"
+    asked = one.eval(f"fetch('{target}?n={next(counter)}', {{cache: 'no-store'}}).then(r => r.json())")
+    own = t.echo(two)["request"]
+    check(
+        '"From pages of": a request a page of that site makes is changed, the same request from another page is not',
+        asked.get("x-test") == "hello" and "x-test" not in own,
+        [asked, own],
+    )
+    typed = t.browser.open(f"{target}?plain&typed")
+    seen = json.loads(typed.wait("document.body.innerText"))
+    typed.close()
+    check("...nor is an address that is opened without any page asking for it", "x-test" not in seen, seen)
+    leaving = t.browser.open(f"http://one.test:{t.web}/leaving")
+    leaving.eval(f"setTimeout(() => {{ location.href = '{target}?plain&link'; }}, 0)")
+    seen = json.loads(leaving.wait("location.hostname === 'two.test' && document.body.innerText"))
+    leaving.close()
+    expect("...while a link followed from such a page counts as that page asking", seen.get("x-test"), "hello")
+    editor.type("#try-url", "two.test/anything")
+    wanted = 'Yes: the domain "two.test" matches. Only when a page of one.test asks.'
+    expect("...and the address tester says that it depends on who asks", t.shown(editor, result, wanted), wanted)
+    note = editor.eval("(note => !note.hidden && note.textContent)(document.querySelector('#from-note'))")
+    check("...as does a note under the rows", note and "an address you type" in note, note)
+    editor.type("#try-url", "")
+
+    broken = profile("main", "Main", SIMPLE, filters=[flt("except", "not a domain")], scope="all")
+    t.settle([broken], "main")
+    check(
+        "a row that narrows a profile and cannot be used leaves it applied nowhere, never wider",
+        "x-test" not in t.echo(one)["request"] and "x-test" not in t.echo(two)["request"],
+    )
+    status = "document.querySelector('#profile-status').textContent"
+    wanted = "Not applied anywhere: fix the rows marked in red first."
+    expect("...and the editor says why", t.shown(editor, status, wanted), wanted)
+    concerns = editor.eval(
+        f"""import('/lib/match.js').then(m => ['one.test', 'app.one.test', 'two.test'].map(
+          host => m.concernsPage({json.dumps(limited)}, new URL('http://' + host + '/'))))"""
+    )
+    wanted = [True, True, False]
+    expect("a profile limited to the pages of a site concerns those pages, not the site it is for", concerns, wanted)
+
+
+def several_profiles(t: Env) -> None:
+    """Profiles are independent switches; where two of them disagree, the upper one wins."""
+    one, two = t.one, t.two
+    upper = profile("a", "Upper", [header("set", "X-Who", "upper"), header("set", "X-A", "1")])
+    lower = profile(
+        "b", "Lower", [header("set", "X-Who", "lower"), header("set", "X-B", "1")], filters=[flt("domain", "one.test")]
+    )
+    off = profile("c", "Off", [header("set", "X-C", "1")], enabled=False)
+    t.settle([upper, lower, off], "a")
+    here, there = t.echo(one)["request"], t.echo(two)["request"]
+    check(
+        "several profiles are on at once, each on its own sites",
+        (here.get("x-a"), here.get("x-b"), there.get("x-a"), "x-b" in there) == ("1", "1", "1", False),
+        [here, there],
+    )
+    check("a profile that is switched off changes nothing", "x-c" not in here, here)
+    expect("when two profiles set the same header, the upper one wins", here.get("x-who"), "upper")
+    t.settle([lower, upper, off], "a")
+    expect("...whichever it is: after swapping them the other one wins", t.echo(one)["request"].get("x-who"), "lower")
+    removes = profile("r", "Removes", [header("remove", "X-Who"), header("append", "Accept", "text/x-upper")])
+    appends = profile("s", "Appends", [header("set", "X-Who", "again"), header("append", "Accept", "text/x-lower")])
+    t.settle([removes, appends], "r")
+    seen = t.echo(one)["request"]
+    check(
+        "a header the upper profile removes stays removed, and two appends both apply, upper first",
+        "x-who" not in seen and seen.get("accept", "").endswith("text/x-upper, text/x-lower"),
+        seen,
+    )
+    t.settle([lower, upper, off], "a")
+    badge = t.editor.wait("chrome.action.getBadgeText({}).then(t => t === '5' && t)")
+    expect("the badge counts the header changes of every profile that is on", badge, "5")
+
+    t.store([upper, lower, off], "b", paused=True)
+    check("pausing stops every profile", "x-a" not in t.until(one, lacks("x-a"))["request"])
     badge = t.editor.wait("chrome.action.getBadgeText({}).then(t => t === 'off' && t)")
     expect("badge shows the pause", badge, "off")
 
 
 def editor_page(t: Env) -> None:
+    """The full-tab editor, used the way a person would. Starts paused, with "Lower" selected."""
     editor, one, two = t.editor, t.one, t.two
     requests, responses, urls = REQUESTS, RESPONSES, URLS
+    selected = "document.querySelector('.profile-item.selected').dataset.id"
+    stored = "chrome.storage.session.get('state').then(d => d.state)"
 
-    editor.wait("document.querySelector('#profile').value === 'alt' && !document.querySelector('#enabled').checked")
+    editor.wait(f"{selected} === 'b' && !document.querySelector('#enabled').checked")
     expect(
         "the editor follows changes made elsewhere",
         editor.eval("document.querySelector('#banner').innerText.trim()"),
         "Paused: no headers are being changed.",
     )
+    summary = "document.querySelector('#summary').textContent"
+    expect("...and says so at the top", editor.eval(summary), "Paused")
     editor.type("#enabled", True)
+    wanted = "4 changes from 2 profiles"
+    expect("the top of the page counts what is live", t.shown(editor, summary, wanted), wanted)
+    listed = editor.eval(
+        "[...document.querySelectorAll('.profile-item')].map(item => [item.querySelector('.name').textContent,"
+        " item.querySelector('.where .first').textContent, item.querySelector('.switch').checked])"
+    )
+    expect(
+        "the list shows each profile, where it applies and whether it is on",
+        listed,
+        [["Upper", "Every site", True], ["Lower", "one.test", True], ["Off", "Every site", False]],
+    )
+
     editor.type(f"{requests} .row .name", "X-From-UI")
     editor.type(f"{requests} .row .value", "typed")
     seen = t.until(one, has("x-from-ui"))
     expect("typing in the editor changes real requests", seen["request"].get("x-from-ui"), "typed")
+    names = editor.eval(f"[...document.querySelector('{requests} .row .name').list.options].map(o => o.value)")
+    check("header name boxes suggest common names", "Authorization" in names and len(names) > 8, names)
 
     editor.click(f"{responses} .add")
     editor.type(f"{responses} .row .name", "X-Resp-UI")
@@ -417,73 +660,100 @@ def editor_page(t: Env) -> None:
     seen = t.until(one, lambda r: "x-resp-ui" in r["response"])
     expect("a header can be set to an empty value", seen["response"].get("x-resp-ui"), "")
 
-    editor.click(f"{urls} .add")
     editor.type(f"{urls} .row .value", "two.test")
     check(
-        "a filter typed in the editor narrows the profile",
+        "changing a site moves the profile's headers with it",
         "x-from-ui" not in t.until(one, lacks("x-from-ui"))["request"]
         and t.until(two, has("x-from-ui"))["request"].get("x-from-ui") == "typed",
     )
-    expect(
-        "the filter hint says so",
-        editor.eval(f"document.querySelector('{urls} .hint').textContent"),
-        "Only requests that match one of these are changed.",
-    )
+    status = "document.querySelector('#profile-status').textContent"
+    wanted = "On: 3 header changes on 1 site rule."
+    expect("a line under the name says what the profile is doing", t.shown(editor, status, wanted), wanted)
 
-    # A credential with no filter goes to every site: the editor says so.
-    warning = "(e => !e.hidden && e.textContent)(document.querySelector('#secret-warning'))"
+    # A credential that goes to every site: the editor says so.
     editor.type(f"{requests} .row .name", "Authorization")
-    expect("a credential limited by a filter raises no warning", editor.eval(warning), False)
-    editor.click(f"{urls} .row .remove")
-    text = editor.wait(warning)
-    check(
-        "a credential sent to every site is pointed out",
-        text.startswith('"Authorization" is sent to every site'),
-        text,
-    )
+    check("a credential limited to sites raises no warning", editor.eval("!document.querySelector('#secret-warning')"))
+    editor.click("#scope-all")
+    text = editor.wait("(e => e && !e.hidden && e.textContent)(document.querySelector('#secret-warning'))")
+    pointed_out = text.startswith('"Authorization" is sent to every site')
+    check("a credential sent to every site is pointed out", pointed_out, text)
+    editor.click("#scope-sites")
     editor.type(f"{requests} .row .name", "X-From-UI")
-    editor.wait("document.querySelector('#secret-warning').hidden")
 
-    editor.type("#profile-name", "Renamed")
-    editor.click("#duplicate-profile")
-    editor.wait("document.querySelector('#profile').selectedOptions[0].textContent === 'Renamed copy'")
-    state = editor.wait("chrome.storage.session.get('state').then(d => d.state.profiles.length === 3 && d.state)")
-    ids = [p["id"] for p in state["profiles"]]
-    ids += [r["id"] for p in state["profiles"] for k in ("requestHeaders", "responseHeaders", "filters") for r in p[k]]
+    # The list: switching off, choosing, copying, ordering, deleting, adding.
+    editor.type(".profile-item[data-id=a] .switch", False)
+    check("a profile is switched off from the list", "x-a" not in t.until(one, lacks("x-a"))["request"])
+    editor.click(".profile-item[data-id=a] .profile-pick")
+    state = editor.wait(f"{stored}.then(s => s.selectedId === 'a' && s)")
     check(
-        "duplicating a profile copies its rows under new ids",
-        len(ids) == len(set(ids))
-        and state["profiles"][2]["requestHeaders"][0]["name"] == "X-From-UI"
-        and state["activeId"] == state["profiles"][2]["id"],
+        "choosing a profile shows it and switches nothing on or off",
+        editor.eval("document.querySelector('#profile-name').value") == "Upper"
+        and [p["enabled"] for p in state["profiles"]] == [False, True, False],
         state,
     )
+    editor.click(".profile-item[data-id=b] .profile-pick")
+    editor.wait(f"{selected} === 'b'")
+    editor.type("#profile-name", "Renamed")
+    editor.click("#duplicate-profile")
+    state = editor.wait(f"{stored}.then(s => s.profiles.length === 4 && s)")
+    ids = [p["id"] for p in state["profiles"]]
+    ids += [r["id"] for p in state["profiles"] for k in ("requestHeaders", "responseHeaders", "filters") for r in p[k]]
+    copy = state["profiles"][2]
+    check(
+        "duplicating a profile puts a copy under it, with new ids, selected and switched off",
+        len(ids) == len(set(ids))
+        and (copy["name"], copy["enabled"], copy["requestHeaders"][0]["name"]) == ("Renamed copy", False, "X-From-UI")
+        and state["selectedId"] == copy["id"],
+        state,
+    )
+    editor.click("#move-up")
+    state = editor.wait(f"{stored}.then(s => s.profiles[1].name === 'Renamed copy' && s)")
+    order = [p["name"] for p in state["profiles"]]
+    expect("a profile moves up the list", order, ["Upper", "Renamed copy", "Renamed", "Off"])
     editor.click("#delete-profile")
     label = editor.eval("document.querySelector('#delete-profile').textContent")
     expect("deleting needs a second click", label, "Click again to delete")
     editor.click("#delete-profile")
-    state = editor.wait("chrome.storage.session.get('state').then(d => d.state.profiles.length === 2 && d.state)")
-    expect("deleting the active profile activates another", state["activeId"], "main")
+    state = editor.wait(f"{stored}.then(s => s.profiles.length === 3 && s)")
+    expect("deleting a profile selects its neighbour", state["selectedId"], "a")
+    editor.click("#new-profile")
+    state = editor.wait(f"{stored}.then(s => s.profiles.length === 4 && s)")
+    fresh = state["profiles"][3]
+    check(
+        "a new profile is selected, on, and for no site yet",
+        (fresh["name"], fresh["enabled"], fresh["scope"], fresh["filters"]) == ("Profile 1", True, "sites", [])
+        and state["selectedId"] == fresh["id"]
+        and editor.eval("document.activeElement.id") == "profile-name",
+        state,
+    )
+    editor.click("#delete-profile")
+    editor.click("#delete-profile")
+    editor.wait(f"{stored}.then(s => s.profiles.length === 3)")
     t.shot(editor, "editor-after.png")
 
 
 def import_export(t: Env) -> None:
     editor = t.editor
+    stored = "chrome.storage.session.get('state').then(d => d.state)"
     editor.click("#export-all")
     exported = wait_for_file(t.downloads)
     data = json.loads(exported.read_text())
     check(
         "export writes every profile",
-        data.get("app") == "libreheaders" and [p["name"] for p in data["profiles"]] == ["Main", "Renamed"],
+        data.get("app") == "libreheaders" and [p["name"] for p in data["profiles"]] == ["Upper", "Renamed", "Off"],
         data,
     )
+    before = t.stored_state()
     set_file_input(editor, "#import-file", str(exported))
-    state = editor.wait("chrome.storage.session.get('state').then(d => d.state.profiles.length === 4 && d.state)")
+    state = editor.wait(f"{stored}.then(s => s.profiles.length === 6 && s)")
     ids = [p["id"] for p in state["profiles"]]
     check(
-        "import adds the profiles without replacing or activating anything",
-        [p["name"] for p in state["profiles"]] == ["Main", "Renamed", "Main", "Renamed"]
-        and len(set(ids)) == 4
-        and state["activeId"] == "main",
+        "import adds the profiles, switched off, and leaves the others as they were",
+        [p["name"] for p in state["profiles"]] == ["Upper", "Renamed", "Off"] * 2
+        and len(set(ids)) == 6
+        and [p["enabled"] for p in state["profiles"][3:]] == [False, False, False]
+        and state["profiles"][:3] == before["profiles"]
+        and state["selectedId"] == before["selectedId"],
         state,
     )
 
@@ -499,11 +769,12 @@ def import_export(t: Env) -> None:
     set_file_input(editor, "#import-file", str(huge))
     text = editor.wait(f"(t => t.includes('too large') && t)({message})")
     check("an oversized file is refused before it is read", "too large" in text, text)
-    expect("rejected files add nothing", len(t.stored_state()["profiles"]), 4)
+    expect("rejected files add nothing", len(t.stored_state()["profiles"]), 6)
 
 
 def popup(t: Env) -> None:
-    page = t.browser.open(f"chrome-extension://{t.ext}/ui/popup.html", width=660, height=560)
+    """The toolbar popup: the same editor, and what it does with the tab it is opened over."""
+    page = t.browser.open(f"chrome-extension://{t.ext}/ui/popup.html", width=780, height=600)
     page.wait(EDITOR_IS_OPEN)
     check(
         "the popup is the same editor, without the file buttons and the passphrase form",
@@ -512,8 +783,39 @@ def popup(t: Env) -> None:
             " && !document.querySelector('#import') && !document.querySelector('#change-passphrase')"
         ),
     )
-    t.shot(page, "popup.png")
+    check(
+        "away from a web page it offers no site and marks no profile",
+        page.eval(
+            "(offer => !offer || offer.hidden)(document.querySelector('#add-tab-site'))"
+            " && [...document.querySelectorAll('.profile-item .here')].every(mark => mark.hidden)"
+        ),
+    )
     page.close()
+
+    # The real popup, opened by a click on the toolbar button over a web page.
+    fresh = profile("new", "For this tab", [header("set", "X-Here", "1")], filters=[flt("domain", "two.test")])
+    covers = profile("sub", "Covers it", [header("set", "X-Sub", "1")], filters=[flt("regex", r"^http://sub\.")])
+    t.settle([fresh, covers, profile("all", "Everywhere", [header("set", "X-All", "1")])], "new")
+    t.browser.click_action(t.ext, f"//sub.one.test:{t.web}/")
+    real = t.browser.attach(f"{t.ext}/ui/popup.html")
+    real.wait(EDITOR_IS_OPEN)
+    offer = real.wait("(b => !b.hidden && b.textContent)(document.querySelector('#add-tab-site'))")
+    expect("over a web page, the popup offers to add that tab's site", offer, "Add sub.one.test")
+    marked = real.eval(
+        "[...document.querySelectorAll('.profile-item')].filter(item => !item.querySelector('.here').hidden)"
+        ".map(item => item.querySelector('.name').textContent)"
+    )
+    expect("...and marks the profiles that already cover it", marked, ["Covers it", "Everywhere", "Mark"])
+    kept = json.dumps([t.memory(), t.disk()])
+    check("...while the tab's address is stored nowhere", "sub.one.test" not in kept, kept)
+    t.shot(real, "popup.png")
+    real.click("#add-tab-site")
+    seen = t.until(t.sub, has("x-here"))["request"]
+    expect("one click adds the site, and the profile's headers go there", seen.get("x-here"), "1")
+    sites = [row["value"] for row in t.stored_state()["profiles"][0]["filters"]]
+    expect("...as a site row like any other", sites, ["two.test", "sub.one.test"])
+    check("...after which there is nothing left to offer", real.eval("document.querySelector('#add-tab-site').hidden"))
+    real.close()
 
 
 def at_rest(t: Env) -> None:
@@ -562,7 +864,7 @@ def at_rest(t: Env) -> None:
     editor, one = t.editor, t.one
     check(
         "after a restart the editor only asks for the passphrase",
-        editor.eval("!!document.querySelector('#unlock') && !document.querySelector('#profile')"),
+        editor.eval("!!document.querySelector('#unlock') && !document.querySelector('#profiles')"),
     )
     expect("...nothing is in memory and no rule is installed", [t.memory(), t.rules()], [{}, 0])
     check("...and requests go out without the header", MARKED not in t.echo(one)["request"])
@@ -648,6 +950,7 @@ def idle_worker(t: Env) -> None:
     t.browser.send("ServiceWorker.stopAllWorkers", session=editor.session)
     left = eventually(running, lambda urls: not urls)
     check("(the service worker was stopped for the next two checks)", not left, left)
+    editor.click("#scope-all")
     editor.type(f"{REQUESTS} .row .name", "X-Wake")
     editor.type(f"{REQUESTS} .row .value", "up")
     seen = t.until(t.one, has("x-wake"))["request"]
@@ -708,6 +1011,8 @@ def hardening(t: Env) -> None:
             "id": "__proto__",
             "name": 7,
             "color": "javascript:alert(1)",
+            "enabled": "no",
+            "scope": ["all"],
             "requestHeaders": [{"id": "__proto__", "op": "exec", "name": ["x"], "value": {"a": 1}}, "junk"],
             "filters": "nope",
         }
@@ -722,14 +1027,15 @@ def hardening(t: Env) -> None:
         and len(cleaned[0]["requestHeaders"]) == 1
         and (row["op"], row["name"], row["value"]) == ("set", "", "")
         and row["id"] != "__proto__"
-        and cleaned[0]["filters"] == [],
+        and cleaned[0]["filters"] == []
+        and cleaned[0]["scope"] == "sites",
         cleaned,
     )
 
     smuggle = profile("s", "S", [header("set", "X-A", "1\r\nX-Injected: 1"), header("set", "X-B: 1\r\nX-C", "2")])
     compiled = editor.eval(
         f"""import('/lib/rules.js').then(m => m.compileRules(
-          {{version: 1, paused: false, activeId: 's', profiles: [{json.dumps(smuggle)}]}},
+          {{version: 2, paused: false, selectedId: 's', profiles: [{json.dumps(smuggle)}]}},
           async () => ({{isSupported: true}})))"""
     )
     check(
@@ -767,9 +1073,12 @@ def hardening(t: Env) -> None:
 
 SECTIONS = (
     first_use,
+    where_it_applies,
+    matching,
     operations,
     filters,
-    profiles_and_pause,
+    narrowing,
+    several_profiles,
     editor_page,
     import_export,
     popup,

@@ -196,7 +196,7 @@ export function passphraseSection() {
     h(
       'div',
       { class: 'block-head' },
-      h('h2', null, 'Passphrase'),
+      h('h2', { class: 'label' }, 'Passphrase'),
       h('span', { class: 'hint' }, 'Encrypts your profiles on this device.'),
     ),
     form,

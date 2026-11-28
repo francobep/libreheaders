@@ -17,12 +17,13 @@ to be taken on trust.
 
 The extension treats all of these as untrusted:
 
-| Input                 | Enters through                       | First thing that happens to it                                   |
-| --------------------- | ------------------------------------ | ---------------------------------------------------------------- |
-| The vault on disk     | `unlock()` in `lib/store.js`         | `normalizeVault()`, authenticated decryption, `normalizeState()` |
-| What is in memory     | `readSession()` in `lib/store.js`    | `normalizeUnlocked()`, `normalizeState()`                        |
-| A file being imported | `importProfiles()` in `ui/editor.js` | Size limit, `normalizeProfiles()`; never activated               |
-| What you type         | The editor                           | `compileRules()` validates each row before it is applied         |
+| Input                                  | Enters through                       | First thing that happens to it                                              |
+| -------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------- |
+| The vault on disk                      | `unlock()` in `lib/store.js`         | `normalizeVault()`, authenticated decryption, `normalizeState()`            |
+| What is in memory                      | `readSession()` in `lib/store.js`    | `normalizeUnlocked()`, `normalizeState()`                                   |
+| A file being imported                  | `importProfiles()` in `ui/editor.js` | Size limit, `normalizeProfiles()`; switched off                             |
+| The address of the tab under the popup | `readTabUrl()` in `ui/editor.js`     | Parsed as an address; kept in the page, stored only as a site the user adds |
+| What you type                          | The editor                           | `compileRules()` validates each row before it is applied                    |
 
 Web pages are not on this list because they have no way in: there are no content scripts, no
 web-accessible resources and no message listener of any kind. Network responses are not on it
@@ -72,18 +73,40 @@ A stolen or shared computer, a backup, a disk image, another program that reads 
   extension.
 - **Checked by:** the audit (permissions, API list).
 
+### The extension learns what you browse
+
+- **Defence:** it looks at one address: that of the tab its popup is opened over, when you open
+  the popup (`readTabUrl()` in [`ui/editor.js`](../extension/ui/editor.js), the only use of
+  `chrome.tabs`). The address is used to offer that site and to mark the profiles that concern
+  the tab. It stays in the popup's memory and is written nowhere, unless you add the site to a
+  profile. The editor opened in a tab of its own does not ask at all.
+- **Checked by:** the audit ("one file asks which tab is in front, and only that"; `tabs.query`
+  is the one `tabs` call on the API list); tests "...while the tab's address is stored nowhere"
+  and "away from a web page it offers no site and marks no profile".
+
 ### A credential reaches a site it was not meant for
 
 - **Defences:**
-  - A profile whose URL filters are all invalid installs no rules. It never falls back to "every
-    site" (`collectConditions()` in `lib/rules.js`).
-  - Imported profiles are added to the list but never activated, so headers from a file do not
-    start flowing until you choose that profile.
-  - When a request header that looks like a credential has no URL filter, the editor says so.
-  - Only one profile is active at a time, and one switch pauses everything.
-- **Checked by:** tests "a profile whose only filter is broken changes nothing (never falls back
-  to all URLs)", "import adds the profiles without replacing or activating anything", "a
-  credential sent to every site is pointed out" and "pausing stops every change".
+  - A profile says where it applies before anything else, and a new one applies nowhere: it has
+    no site, so it installs no rule.
+  - "Every site" is only ever a choice made by hand (the profile's `scope`), never a fallback. A
+    profile whose sites are all invalid, switched off or blank installs no rules, and so does one
+    with a row that was meant to narrow it and cannot be used (`collectConditions()` in
+    `lib/rules.js`).
+  - A "From pages of" row limits a profile to the requests that pages of the named sites make,
+    so that another page cannot have the credential attached by asking for the same address.
+  - Imported profiles arrive switched off, and so does the copy when a profile is duplicated.
+  - When a request header that looks like a credential is in a profile for every site, the
+    editor says so.
+  - Each profile has its own switch, and one switch pauses everything.
+- **Checked by:** tests "a new profile says that it is applied nowhere" and "...so it installs no
+  rule and its header goes nowhere"; '"Every site" is chosen by hand, and only then does the
+  header go everywhere'; "a profile whose only filter is broken changes nothing (never falls back
+  to all URLs)"; "a profile whose sites are all switched off or blank applies nowhere either"; "a
+  row that narrows a profile and cannot be used leaves it applied nowhere, never wider";
+  '"From pages of": a request a page of that site makes is changed, the same request from another
+  page is not'; "import adds the profiles, switched off, and leaves the others as they were"; "a
+  credential sent to every site is pointed out" and "pausing stops every profile".
 
 ### A header value smuggles in another header
 
@@ -152,12 +175,26 @@ These are real, and worth knowing before you rely on LibreHeaders.
 - **Once a header is part of a request it is out of the extension's hands.** The server receives
   it, and whatever logs or stores requests on the way (a proxy, the developer tools, another
   extension that can see requests) sees it too.
-- **A filter limits which requests are changed, not who causes them.** If the active profile adds
-  an `Authorization` header for `api.example.com`, that header is attached to every request your
-  browser makes to `api.example.com`, including one triggered by an unrelated page you happen to
-  have open. Keep credential profiles paused or inactive when you are not using them.
-- **With no filter, every request is changed.** That is the tool working as designed. The editor
-  says so, and warns for headers that look like credentials, but it does not stop you.
+- **A site says where a request goes, not who makes it.** If a profile adds an `Authorization`
+  header for `api.example.com`, that header is attached to every request your browser makes to
+  `api.example.com`, including one triggered by an unrelated page you happen to have open. A
+  "From pages of" row closes that: only requests made by pages of the sites it names are changed.
+  What it does not close: a page of such a site that is itself made to ask (by a script injected
+  into it, for instance), and a link on such a page, which counts as that page asking. With such
+  a row, an address you type or open from a bookmark is not changed either. Switch credential
+  profiles off when you are not using them.
+- **A profile for every site changes every request.** That is the tool working as designed when
+  you choose it. The editor says so, and warns for headers that look like credentials, but it
+  does not stop you.
+- **Order decides between profiles.** When two profiles that are on change the same header of a
+  request, the upper one in the list wins for Set and Remove; two Appends both apply.
+- **Append counts matching rows.** Each URL pattern and each regular expression of a profile is a
+  rule of its own, and so are all its domains together. If two of them match the same request, an
+  Append is applied twice. The editor says so when a profile with an Append has several sites.
+- **"Try an address" is not the browser.** It follows the matching rules the browser documents,
+  and the tests compare it with the browser on a list of sites and requests, but only the browser
+  decides. A regular expression written for the browser's engine (RE2) that the page's own engine
+  cannot run is reported as "cannot tell".
 - **Removing response headers removes protections.** Deleting `Content-Security-Policy`,
   `X-Frame-Options` or CORS headers weakens the sites that match, for as long as the profile is
   active.
