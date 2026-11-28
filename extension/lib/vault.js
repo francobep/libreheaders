@@ -75,7 +75,8 @@ function toBase64(bytes) {
  */
 function fromBase64(value, length) {
   if (typeof value !== 'string' || !BASE64.test(value)) return null;
-  let binary = '';
+  /** @type {string} */
+  let binary;
   try {
     binary = atob(value);
   } catch {

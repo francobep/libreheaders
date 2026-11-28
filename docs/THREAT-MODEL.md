@@ -140,6 +140,9 @@ These are real, and worth knowing before you rely on LibreHeaders.
   memory dump can read them, and the operating system may write memory to disk (swap,
   hibernation, crash reports). Lock the extension, or close the browser, when you stop using a
   profile that holds a credential.
+- **Closing a window is not always closing the browser.** The profiles stay unlocked for as long
+  as the browser keeps running, which on some systems it does after its last window is closed.
+  Use the Lock button when in doubt.
 - **A forgotten passphrase cannot be recovered.** It is not stored, so nobody can reset it. The
   only way forward is to erase the profiles.
 - **Locked means off.** After every browser start no header is changed until you enter the

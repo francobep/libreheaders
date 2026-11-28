@@ -46,7 +46,7 @@ PRIVATE = {
     "response header value": "diskmark-response-e410c9",
     "filter": "diskmark-8d2e55.test",
 }
-SECRET = PRIVATE["header value"]
+HEADER_MARK = PRIVATE["header value"]
 MARKED = PRIVATE["header name"].lower()
 
 REQUESTS = "[data-section=requestHeaders]"
@@ -531,13 +531,11 @@ def at_rest(t: Env) -> None:
     # Typed into the full-tab editor: a browser copies what is typed into a tab
     # to the files it restores tabs from, unless the page opts out.
     editor.type(f"{REQUESTS} .row .name", PRIVATE["header name"])
-    editor.type(f"{REQUESTS} .row .value", SECRET)
+    editor.type(f"{REQUESTS} .row .value", HEADER_MARK)
     seen = t.until(one, has(MARKED))
-    check(
-        "a profile with a secret header value is in use",
-        seen["request"].get(MARKED) == SECRET and seen["response"].get("x-shown") == PRIVATE["response header value"],
-        seen,
-    )
+    sent, shown = seen["request"].get(MARKED), seen["response"].get("x-shown")
+    wanted = [HEADER_MARK, PRIVATE["response header value"]]
+    expect("a profile whose header values are worth protecting is in use", [sent, shown], wanted)
 
     folder = t.browser.profile
     found = t.typed_text_on_disk()
@@ -578,7 +576,7 @@ def at_rest(t: Env) -> None:
     expect("...and unlocks nothing", [t.memory(), t.rules()], [{}, 0])
     t.unlock(editor, PASSPHRASE)
     seen = t.until(one, has(MARKED))["request"]
-    expect("the right passphrase brings the profiles and their headers back", seen.get(MARKED), SECRET)
+    expect("the right passphrase brings the profiles and their headers back", seen.get(MARKED), HEADER_MARK)
     editor.wait("chrome.storage.session.get('applyStatus').then(d => !!d.applyStatus)")
     expect("unlocking does not rewrite the vault", t.disk()["vault"], vault)
 
