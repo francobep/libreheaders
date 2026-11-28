@@ -1,0 +1,153 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 The LibreHeaders authors */
+
+body.popup {
+  width: 640px;
+}
+
+body.tab #app {
+  max-width: 900px;
+  margin: 0 auto;
+}
+
+#app {
+  padding: 12px 14px 14px;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.top h1 {
+  margin: 0 auto 0 0;
+  font-size: 16px;
+}
+
+.power {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.profile-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px 10px;
+  background: var(--panel);
+  border-radius: var(--radius);
+}
+
+.profile-bar select {
+  flex: 0 1 160px;
+}
+
+.profile-bar .name {
+  flex: 1 1 100px;
+}
+
+input.color {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 2px;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+#banner {
+  margin-top: 10px;
+}
+
+.block {
+  margin-top: 16px;
+}
+
+.block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.block-head h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.block-head .hint {
+  flex: 1;
+  margin: 0;
+}
+
+#secret-warning {
+  margin-bottom: 8px;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 20px 96px minmax(0, 2fr) minmax(0, 3fr) auto;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.row.filter {
+  grid-template-columns: 20px 130px minmax(0, 1fr) auto;
+}
+
+.row.off input[type='text'],
+.row.off select {
+  opacity: 0.5;
+}
+
+.row input[type='text'] {
+  font:
+    12.5px/1.5 ui-monospace,
+    'SF Mono',
+    Menlo,
+    Consolas,
+    monospace;
+}
+
+.row .problem {
+  display: none;
+  grid-column: 2 / -1;
+  color: var(--danger);
+  font-size: 12.5px;
+}
+
+.row.has-problem .problem {
+  display: block;
+}
+
+.row.has-problem input[type='text'] {
+  border-color: var(--danger);
+}
+
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.foot .hint {
+  flex: 1 1 100%;
+}
+
+#message {
+  flex: 1 1 100%;
+  margin: 0;
+}
