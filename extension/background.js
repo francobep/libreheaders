@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The LibreHeaders authors
 //
-// Service worker: keeps the browser's dynamic declarativeNetRequest rules in
-// step with the stored state. Dynamic rules persist across restarts, so the
-// worker only has to run when something changes.
+// Service worker. Whenever the editor changes the profiles in memory it
+//
+//   1. writes them to disk, encrypted (it is the only writer of the vault);
+//   2. hands the browser the header rules of the active profile, as session
+//      rules of declarativeNetRequest, which the browser keeps in memory only.
+//
+// While the profiles are locked (after every browser start, until the
+// passphrase is entered) it makes sure no rule is installed and nothing is
+// left in memory.
 //
 // It has no network access (the content security policy allows none) and
 // registers no request listener: the rules are handed to the browser, which
@@ -11,7 +17,7 @@
 
 import { activeProfile } from './lib/model.js';
 import { compileRules } from './lib/rules.js';
-import { loadState } from './lib/store.js';
+import { hasVault, persist, readSession } from './lib/store.js';
 
 /** @typedef {import('./lib/model.js').State} State */
 
@@ -40,28 +46,78 @@ function scheduleApply() {
   return running;
 }
 
+/**
+ * @param {unknown} error
+ * @returns {string}
+ */
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
 async function apply() {
-  const state = await loadState();
+  const { unlocked, state, lock, leftovers } = await readSession();
+  if (unlocked && state) {
+    let saveError = '';
+    try {
+      await persist(unlocked, state);
+    } catch (error) {
+      saveError = errorMessage(error);
+    }
+    if (!lock) {
+      await install(state, saveError);
+      return;
+    }
+  }
+  // Locked, being locked, or never set up: no rule stays installed and
+  // nothing stays in memory.
+  await replaceRules([]);
+  if (lock || leftovers) {
+    await chrome.storage.session.remove(['unlocked', 'state', 'lock', 'applyStatus']);
+  }
+  const locked = await hasVault();
+  await chrome.action.setBadgeBackgroundColor({ color: '#6b7280' });
+  await chrome.action.setBadgeText({ text: locked ? 'lock' : '' });
+  await chrome.action.setTitle({
+    title: locked
+      ? 'LibreHeaders: locked. Click to enter your passphrase.'
+      : 'LibreHeaders: click to choose a passphrase.',
+  });
+}
+
+/**
+ * Replaces every installed rule with `addRules`. Session rules live in the
+ * browser's memory and are gone when it closes; nothing here is written to disk.
+ *
+ * @param {chrome.declarativeNetRequest.Rule[]} addRules
+ */
+async function replaceRules(addRules) {
+  const installed = await chrome.declarativeNetRequest.getSessionRules();
+  const removeRuleIds = installed.map((rule) => rule.id);
+  if (!removeRuleIds.length && !addRules.length) return;
+  await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds, addRules });
+}
+
+/**
+ * @param {State} state
+ * @param {string} saveError  Why the profiles could not be written to disk, or ''.
+ */
+async function install(state, saveError) {
   const compiled = await compileRules(state, (options) =>
     chrome.declarativeNetRequest.isRegexSupported(options),
   );
   // The one place where our own rule objects are handed to the browser.
-  const addRules = /** @type {chrome.declarativeNetRequest.Rule[]} */ (
+  const rules = /** @type {chrome.declarativeNetRequest.Rule[]} */ (
     /** @type {unknown} */ (compiled.rules)
   );
-  const removeRuleIds = (await chrome.declarativeNetRequest.getDynamicRules()).map(
-    (rule) => rule.id,
-  );
 
-  let status = { ok: true, error: '', rules: addRules.length, at: Date.now() };
+  let status = { ok: true, error: '', rules: rules.length, saveError, at: Date.now() };
   try {
-    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
+    await replaceRules(rules);
   } catch (error) {
-    // Chrome rejected the set as a whole. Remove the old rules too: stale
-    // headers that the editor no longer shows are worse than none.
-    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds });
-    const message = error instanceof Error ? error.message : String(error);
-    status = { ok: false, error: message, rules: 0, at: Date.now() };
+    // The browser rejected the set as a whole. Remove the old rules too:
+    // stale headers that the editor no longer shows are worse than none.
+    await replaceRules([]);
+    status = { ok: false, error: errorMessage(error), rules: 0, saveError, at: Date.now() };
   }
   await chrome.storage.session.set({ applyStatus: status });
   await paintBadge(state, status.ok ? compiled.applied : 0);
@@ -95,5 +151,8 @@ chrome.runtime.onStartup.addListener(() => {
   void scheduleApply();
 });
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.state) void scheduleApply();
+  const edited = area === 'session' && (changes.state || changes.unlocked || changes.lock);
+  // Our own writes of the vault need no reaction; its removal does.
+  const erased = area === 'local' && changes.vault && changes.vault.newValue === undefined;
+  if (edited || erased) void scheduleApply();
 });

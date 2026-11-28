@@ -6,15 +6,23 @@ Edge.
 
 ## What it stores, and where
 
-Everything stays in the browser profile on your device (`chrome.storage.local`). Nothing is
-synced to an account.
+Everything stays in the browser profile on your device. Nothing is synced to an account.
 
 - The profiles you create: their names, the header names and values you enter, and the URL
   filters.
 - Which profile is active, and whether the extension is paused.
 
-Header values are stored unencrypted, because browsers give extensions no secret store. If a
-value is a token or a cookie, anyone who can read your browser profile can read it.
+**On disk** (`chrome.storage.local`) there is only an encrypted copy of the above. It is
+encrypted with AES-256-GCM under a key derived from a passphrase you choose (PBKDF2-HMAC-SHA-256,
+600 000 rounds, random salt). Neither the passphrase nor the key is stored.
+
+**In memory** (`chrome.storage.session`), after you enter the passphrase, the browser holds the
+key and a readable copy of the profiles, and the header rules made from them. All of that is
+discarded when you lock the extension or close the browser, which is why the passphrase is asked
+for again after every start.
+
+Someone who can read the files of your browser profile therefore finds no header value in them,
+only the encrypted copy, which is as hard to open as your passphrase is to guess.
 
 Removing the extension deletes all of it.
 
@@ -35,8 +43,8 @@ and does not read pages, tabs, history or cookies.
 
 ## Exported files
 
-"Export" writes profiles, header values included, to a plain JSON file that you choose where to
-save. If a profile holds a token or a cookie, treat that file like a password.
+"Export" writes profiles, header values included, to a JSON file that you choose where to save.
+That file is not encrypted. If a profile holds a token or a cookie, treat it like a password.
 
 ## Browser store policies
 
@@ -46,8 +54,9 @@ including its Limited Use requirements, and the
 [Microsoft Edge Add-ons developer policies](https://learn.microsoft.com/legal/microsoft-edge/extensions/developer-policies).
 In the stores' terms: the extension handles whatever you type into it, which can include
 authentication information such as tokens or cookies. It is used only to build the header rules
-you asked for, on your device. Nothing is collected, sold, transferred to anyone, or used for
-advertising, profiling or any purpose unrelated to editing headers.
+you asked for, on your device, and it is encrypted wherever it is stored at rest. Nothing is
+collected, sold, transferred to anyone, or used for advertising, profiling or any purpose
+unrelated to editing headers.
 
 ## Changes to this policy
 

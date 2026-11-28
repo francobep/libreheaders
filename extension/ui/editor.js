@@ -2,8 +2,10 @@
 // Copyright (C) 2026 The LibreHeaders authors
 //
 // The editor, used both as the toolbar popup and as the full-tab options
-// page. Every edit is saved straight away (a popup can close at any moment);
-// the service worker turns the stored state into browser rules.
+// page. Every edit goes straight to session storage, which is memory only (a
+// popup can close at any moment); the service worker turns it into browser
+// rules and writes it to disk encrypted. While the profiles are locked the
+// page shows the passphrase prompt instead (see gate.js).
 
 import { $, errorText, h, readTextFile, saveFile } from '../lib/dom.js';
 import {
@@ -25,7 +27,8 @@ import {
   normalizeState,
 } from '../lib/model.js';
 import { compileRules, unfilteredSecrets } from '../lib/rules.js';
-import { loadState } from '../lib/store.js';
+import { loadView, lock, writeState } from '../lib/store.js';
+import { gate, passphraseSection } from './gate.js';
 
 /**
  * @typedef {import('../lib/dom.js').Children} Children
@@ -36,7 +39,7 @@ import { loadState } from '../lib/store.js';
  * @typedef {import('../lib/model.js').Op} Op
  * @typedef {import('../lib/model.js').Profile} Profile
  * @typedef {import('../lib/model.js').Section} Section
- * @typedef {{ ok: boolean, error: string }} ApplyStatus
+ * @typedef {{ ok: boolean, error: string, saveError: string }} ApplyStatus
  */
 
 const isPopup = document.body.classList.contains('popup');
@@ -53,9 +56,12 @@ const KIND_PLACEHOLDERS = {
   regex: '^https://[a-z]+\\.example\\.com/api/',
 };
 
-let state = normalizeState(null); // replaced by main() before anything is drawn
+/** @type {'open' | 'locked' | 'setup'} */
+let view = 'locked';
+let state = normalizeState(null); // replaced by refresh() before the editor is drawn
 let writtenJson = ''; // canonical form of what we last read from or wrote to storage
 let saveTimer = 0;
+let refreshRun = 0;
 let validateRun = 0;
 /** @type {ApplyStatus | null} */
 let applyStatus = null;
@@ -79,7 +85,12 @@ const isRegexSupported = (options) => chrome.declarativeNetRequest.isRegexSuppor
  */
 function readStatus(value) {
   if (!isObject(value)) return null;
-  return { ok: value.ok === true, error: typeof value.error === 'string' ? value.error : '' };
+  const { error, saveError } = value;
+  return {
+    ok: value.ok === true,
+    error: typeof error === 'string' ? error : '',
+    saveError: typeof saveError === 'string' ? saveError : '',
+  };
 }
 
 // ------------------------------------------------------------------- saving
@@ -87,10 +98,11 @@ function readStatus(value) {
 function flush() {
   clearTimeout(saveTimer);
   saveTimer = 0;
+  if (view !== 'open') return;
   const json = canonical(state);
   if (json === writtenJson) return;
   writtenJson = json;
-  void chrome.storage.local.set({ state });
+  void writeState(state);
 }
 
 /** @param {string} value */
@@ -482,6 +494,12 @@ function banner() {
   if (applyStatus && !applyStatus.ok) {
     lines.push(`The browser rejected these rules, so none are active: ${applyStatus.error}`);
   }
+  if (applyStatus?.saveError) {
+    const reason = applyStatus.saveError;
+    lines.push(
+      `Your changes could not be saved and will be gone when the browser closes: ${reason}`,
+    );
+  }
   return h(
     'div',
     { id: 'banner', class: 'notice', hidden: lines.length === 0 },
@@ -501,7 +519,7 @@ function footer() {
           id: 'open-tab',
           onclick: () => void chrome.runtime.openOptionsPage(),
         },
-        'Open in a tab (import, export)',
+        'Open in a tab (import, export, passphrase)',
       ),
     );
   }
@@ -543,7 +561,7 @@ function footer() {
     h(
       'p',
       { class: 'hint' },
-      'Exported files contain your header values as plain text, including any tokens or cookies.',
+      'Exported files are not encrypted: they hold your header values as plain text, including any tokens or cookies.',
     ),
   );
 }
@@ -577,6 +595,19 @@ function render() {
         }),
         'Enabled',
       ),
+      h(
+        'button',
+        {
+          type: 'button',
+          id: 'lock',
+          title: 'Stops every header change until the passphrase is entered again',
+          onclick: () => {
+            flush();
+            void lock();
+          },
+        },
+        'Lock',
+      ),
     ),
     profileBar(profile),
     banner(),
@@ -605,6 +636,7 @@ function render() {
       () => profile.filters.push(createFilter()),
     ),
     footer(),
+    !isPopup && passphraseSection(),
   );
 
   if (focused) {
@@ -668,12 +700,53 @@ async function importProfiles(file) {
 
 // --------------------------------------------------------------------- wiring
 
+/**
+ * Shows what the stored data calls for: the editor, the passphrase prompt or
+ * the first-use form.
+ */
+async function refresh() {
+  const run = ++refreshRun;
+  const [loaded, stored] = await Promise.all([
+    loadView(),
+    chrome.storage.session.get('applyStatus'),
+  ]);
+  if (run !== refreshRun) return; // a newer change is already being shown
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  view = loaded.view;
+  if (loaded.view === 'open') {
+    state = loaded.state;
+    writtenJson = canonical(state);
+    applyStatus = readStatus(stored.applyStatus);
+    render();
+    return;
+  }
+  // Locked: this page forgets the profiles too.
+  state = normalizeState(null);
+  writtenJson = '';
+  applyStatus = null;
+  rowElements.clear();
+  app.replaceChildren(gate(loaded.view, isPopup));
+  app.querySelector('input')?.focus();
+}
+
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'session' && changes.applyStatus) {
+  if (area === 'session' && changes.applyStatus && view === 'open') {
     applyStatus = readStatus(changes.applyStatus.newValue);
     document.querySelector('#banner')?.replaceWith(banner());
   }
-  if (area === 'local' && changes.state) {
+  if (area === 'session' && changes.unlocked) {
+    // Locked or unlocked, from here or from another window. A change of
+    // passphrase swaps one key for another and needs no redraw.
+    const { oldValue, newValue } = changes.unlocked;
+    if (oldValue === undefined || newValue === undefined) void refresh();
+    return;
+  }
+  if (area === 'local' && changes.vault && view !== 'open') {
+    void refresh(); // a passphrase was chosen, or everything was erased
+    return;
+  }
+  if (area === 'session' && changes.state && view === 'open') {
     const json = canonical(changes.state.newValue);
     if (json === writtenJson) return; // our own write
     if (saveTimer) return; // we hold newer edits; our next save wins
@@ -688,11 +761,4 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) flush();
 });
 
-async function main() {
-  state = await loadState();
-  writtenJson = canonical(state);
-  applyStatus = readStatus((await chrome.storage.session.get('applyStatus')).applyStatus);
-  render();
-}
-
-void main();
+void refresh();

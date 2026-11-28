@@ -22,10 +22,14 @@ class CdpError(RuntimeError):
 
 class Browser:
     """Headless Chrome or Edge with a fresh profile, spoken to over
-    --remote-debugging-pipe (the only transport that may load extensions)."""
+    --remote-debugging-pipe (the only transport that may load extensions).
 
-    def __init__(self, binary: str, extra_args: tuple[str, ...] = ()):
-        self.profile = tempfile.mkdtemp(prefix="ext-test-profile-")
+    Pass the `profile` of a browser closed with close(keep_profile=True) to
+    start again on the same profile, as a person restarting their browser does.
+    """
+
+    def __init__(self, binary: str, extra_args: tuple[str, ...] = (), profile: str | None = None):
+        self.profile = profile or tempfile.mkdtemp(prefix="ext-test-profile-")
         self._stderr = tempfile.TemporaryFile()  # read back only if the browser dies
         to_browser_r, self._w = os.pipe()
         self._r, from_browser_w = os.pipe()
@@ -174,7 +178,7 @@ class Browser:
             time.sleep(0.1)
         raise CdpError(f"no {kind} target ending in {url_suffix}")
 
-    def close(self) -> None:
+    def close(self, keep_profile: bool = False) -> None:
         try:
             self.send("Browser.close", timeout=5)
         except CdpError:
@@ -183,7 +187,25 @@ class Browser:
             self.process.wait(timeout=10)
         except subprocess.TimeoutExpired:
             self.process.kill()
-        shutil.rmtree(self.profile, ignore_errors=True)
+        if not keep_profile:
+            shutil.rmtree(self.profile, ignore_errors=True)
+
+
+def files_containing(folder: str, text: str) -> list[str]:
+    """The files under `folder` (a browser profile) that contain `text`, as UTF-8 or as UTF-16."""
+    needles = (text.encode(), text.encode("utf-16-le"))
+    found = []
+    for parent, _, names in os.walk(folder):
+        for name in names:
+            path = os.path.join(parent, name)
+            try:
+                with open(path, "rb") as handle:
+                    data = handle.read()
+            except OSError:
+                continue  # the browser removed it meanwhile
+            if any(needle in data for needle in needles):
+                found.append(os.path.relpath(path, folder))
+    return sorted(found)
 
 
 class Page:

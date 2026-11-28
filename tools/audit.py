@@ -41,18 +41,28 @@ POLICY = {
         "action.setBadgeBackgroundColor",
         "action.setBadgeText",
         "action.setTitle",
-        "declarativeNetRequest.getDynamicRules",
+        "declarativeNetRequest.getSessionRules",
         "declarativeNetRequest.isRegexSupported",
-        "declarativeNetRequest.updateDynamicRules",
+        "declarativeNetRequest.updateSessionRules",
         "runtime.onInstalled.addListener",
         "runtime.onStartup.addListener",
         "runtime.openOptionsPage",
         "storage.local.get",
+        "storage.local.remove",
         "storage.local.set",
         "storage.onChanged.addListener",
         "storage.session.get",
+        "storage.session.remove",
         "storage.session.set",
     ],
+    # What may reach the disk: one call, in one file, and what it writes is the
+    # encrypted vault. Everything else the extension keeps is in memory
+    # (chrome.storage.session, session rules) and gone when the browser closes.
+    "disk_writes": {"lib/store.js": ["chrome.storage.local.set({ vault: await seal(unlocked, plaintext) })"]},
+    # The one file that may use the Web Crypto API, and the algorithms it names.
+    "crypto_file": "lib/vault.js",
+    "crypto_algorithms": ["AES-GCM", "PBKDF2", "SHA-256"],
+    "kdf_iterations_at_least": 600_000,
     # Files allowed to make a network request: none. The content security
     # policy above has no connect-src, so the browser would refuse one anyway.
     "fetch_calls": {},
@@ -230,6 +240,33 @@ def audit_javascript() -> None:
         if any(NOT_A_LOCAL_STATIC_IMPORT.search(line) for line in code_lines(text))
     ]
     check("modules are imported statically, from this folder only", not remote, remote)
+
+    audit_storage({name: "\n".join(code_lines(text)) for name, text in scripts.items()})
+
+
+def audit_storage(code: dict[str, str]) -> None:
+    """What reaches the disk, and how it is encrypted. `code` is every script without its comments."""
+    print("\nencryption at rest")
+    writes = {
+        name: re.findall(r"chrome\.storage\.local\.set\(.*\)", text)
+        for name, text in code.items()
+        if "chrome.storage.local.set" in text
+    }
+    check("the only thing written to disk is the encrypted vault", writes == POLICY["disk_writes"], writes)
+
+    persistent = [name for name, text in code.items() if re.search(r"\b(update|get)DynamicRules\b", text)]
+    check("header rules are session rules, which the browser keeps in memory only", not persistent, persistent)
+
+    users = sorted(name for name, text in code.items() if re.search(r"\bcrypto\s*\.\s*subtle\b|\bCryptoKey\b", text))
+    check("one file does all the cryptography", users == [POLICY["crypto_file"]], users)
+    vault = code.get(POLICY["crypto_file"], "")
+    named = sorted(set(re.findall(r"'((?:AES|RSA|ECDH?|HKDF|PBKDF2|SHA|HMAC|X25519|Ed25519)[A-Za-z0-9-]*)'", vault)))
+    check("it uses AES-GCM and PBKDF2 with SHA-256, nothing else", named == POLICY["crypto_algorithms"], named)
+    rounds = [int(found.replace("_", "")) for found in re.findall(r"KDF_ITERATIONS\s*=\s*([\d_]+)", vault)]
+    floor = POLICY["kdf_iterations_at_least"]
+    check(f"keys are derived with at least {floor} rounds", bool(rounds) and min(rounds) >= floor, rounds)
+    weak = re.findall(r"Math\s*\.\s*random", "\n".join(code.values()))
+    check("nothing uses a non-cryptographic random number", not weak, weak)
 
 
 class PageScan(HTMLParser):
