@@ -19,6 +19,8 @@ filters. It is free software, has no dependencies and no build step. The
 - **URL filters** limit a profile to a domain (subdomains included), a URL pattern, or a regular
   expression. With no filter, every request is changed.
 - A global **Enabled** switch pauses everything.
+- A **passphrase** of your choice encrypts your profiles before they are stored on the device. It
+  is asked for each time the browser starts; until you enter it, no header is changed.
 - **Export** and **Import** share profiles as JSON. Imported profiles are added, never activated
   for you.
 
@@ -35,11 +37,12 @@ do not have to take anyone's word for what happens to them.
 | What you read is what runs: no bundler, no minifier, no third-party code.                         | Releases are `extension/` zipped as it is. [`tools/verify.py`](tools/verify.py) compares any copy, even an installed one, with the source.      |
 | It cannot make a network request. Not "does not": cannot.                                         | The content security policy allows no connections, so the browser refuses. The tests try from the page and from the service worker.             |
 | It never sees your traffic.                                                                       | It hands rules to the browser's `declarativeNetRequest` engine and registers no request listener. It does not have the `webRequest` permission. |
+| Your profiles are never on disk in a readable form.                                               | Stored as AES-256-GCM ciphertext; the key comes from your passphrase, which is not stored. The tests search every file of the browser profile.  |
 | No telemetry, no analytics, no account. Header values never leave the device.                     | No network, and the audit rejects synced storage.                                                                                               |
 | Web pages cannot talk to it or load its files.                                                    | No content scripts, no web-accessible resources, no listener for outside messages. The audit rejects a manifest that adds one.                  |
 | It cannot run code from a string, or turn a string into HTML.                                     | A strict content security policy and Trusted Types make the browser itself refuse. The tests try, and check that it does.                       |
 | A header meant for one site does not silently spread to all of them.                              | A profile whose filters are all invalid installs no rules; imported profiles are never activated; unfiltered credentials get a warning. Tested. |
-| It uses 14 browser API calls, and they are listed.                                                | The list is in [`tools/audit.py`](tools/audit.py). A new API, a new permission or a wider policy fails CI until the list is changed in review.  |
+| It uses 16 browser API calls, and they are listed.                                                | The list is in [`tools/audit.py`](tools/audit.py). A new API, a new permission or a wider policy fails CI until the list is changed in review.  |
 | Every release can be rebuilt by anyone, bit for bit, and is signed by the workflow that built it. | [`tools/package.py`](tools/package.py) is deterministic; releases carry a checksum and a build provenance attestation.                          |
 
 If you want to review the code, start with [docs/AUDIT.md](docs/AUDIT.md): it gives a reading
@@ -57,20 +60,25 @@ It needs Chrome or Edge 120 or newer.
 
 ## Permissions
 
-| Permission                            | Why it is needed                                                                             |
-| ------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `declarativeNetRequestWithHostAccess` | To give the browser the header rules. The browser applies them; the extension is not asked.  |
-| `storage`                             | To keep your profiles, on this device only.                                                  |
-| Access to all sites (`<all_urls>`)    | The browser only changes headers for sites the extension has access to, and you choose them. |
+| Permission                            | Why it is needed                                                                                 |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `declarativeNetRequestWithHostAccess` | To give the browser the header rules. The browser applies them; the extension is not asked.      |
+| `storage`                             | To keep your profiles on this device only: encrypted on disk, readable in memory while unlocked. |
+| Access to all sites (`<all_urls>`)    | The browser only changes headers for sites the extension has access to, and you choose them.     |
 
 [docs/PERMISSIONS.md](docs/PERMISSIONS.md) says exactly what each one is used for, and what it
 would allow that LibreHeaders does not do.
 
 ## Good to know
 
-- **Header values are stored unencrypted.** Browsers give extensions no secret store. Tokens and
-  cookies you enter sit in the extension's local storage and appear as plain text in exported
-  files.
+- **The passphrase cannot be recovered.** It is not stored anywhere. If you forget it, the
+  profiles have to be erased; an export made beforehand is the only backup.
+- **After every browser start the profiles are locked**, and no header is changed until you enter
+  the passphrase. That is the price of keeping header values off the disk.
+- **The encryption is as strong as the passphrase.** Someone who copies your browser profile can
+  try passphrases for as long as they like. Several unrelated words are a good choice.
+- **Exported files are not encrypted.** They hold your header values as plain text; treat them
+  like passwords.
 - **Use a filter for anything secret.** Without one, a header goes to every site you visit.
   LibreHeaders warns when a header that looks like a credential has no filter.
 - **A filter limits which requests are changed, not who causes them.** If a profile adds a token

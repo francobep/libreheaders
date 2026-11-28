@@ -16,8 +16,9 @@ it gives no power over sites the extension has no access to, and it adds no "blo
 any page" warning at install.
 
 - **Used for:** rules of one kind, "modify headers", compiled from the active profile by
-  `compileRules()` in [`lib/rules.js`](../extension/lib/rules.js) and installed by `apply()` in
-  [`background.js`](../extension/background.js).
+  `compileRules()` in [`lib/rules.js`](../extension/lib/rules.js) and installed by
+  [`background.js`](../extension/background.js) as session rules, which the browser keeps in
+  memory and drops when it closes.
 - **What this permission would also allow:** rules that block or redirect requests. LibreHeaders
   writes neither. The only action type in the code is `modifyHeaders`, and a test confirms that
   every installed rule has that type.
@@ -26,8 +27,9 @@ any page" warning at install.
 
 Lets an extension keep data in the browser profile.
 
-- **Used for:** your profiles (`storage.local`), and the result of the last attempt to install
-  the rules (`storage.session`, cleared when the browser closes).
+- **Used for:** the encrypted copy of your profiles (`storage.local`, on disk); and, while
+  unlocked, the key, the readable profiles and the result of the last attempt to install the
+  rules (`storage.session`, held in memory and cleared when the browser closes).
 - **Not used:** `storage.sync`. Header values can be tokens or cookies, so they are never synced
   to an account. The linter and the audit reject any use of it.
 
@@ -49,16 +51,16 @@ Lets an extension keep data in the browser profile.
 This is the complete list. It is the `chrome_api` entry of the policy in
 [`tools/audit.py`](../tools/audit.py).
 
-| API                                                           | Where                  | Purpose                                                |
-| ------------------------------------------------------------- | ---------------------- | ------------------------------------------------------ |
-| `declarativeNetRequest.updateDynamicRules`, `getDynamicRules` | service worker         | Replace the installed rules with the active profile's  |
-| `declarativeNetRequest.isRegexSupported`                      | service worker, editor | Check a regular expression filter before using it      |
-| `storage.local.get`, `storage.local.set`                      | all                    | Profiles                                               |
-| `storage.session.get`, `storage.session.set`                  | service worker, editor | Whether the browser accepted the rules                 |
-| `storage.onChanged.addListener`                               | service worker, editor | React to an edit made in another window                |
-| `action.setBadgeText`, `setBadgeBackgroundColor`, `setTitle`  | service worker         | Toolbar badge: number of live header changes, or "off" |
-| `runtime.onInstalled`, `runtime.onStartup`                    | service worker         | Install the rules for the stored profile               |
-| `runtime.openOptionsPage`                                     | popup                  | "Open in a tab"                                        |
+| API                                                                    | Where                  | Purpose                                                                                   |
+| ---------------------------------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------- |
+| `declarativeNetRequest.updateSessionRules`, `getSessionRules`          | service worker         | Replace the installed rules with the active profile's                                     |
+| `declarativeNetRequest.isRegexSupported`                               | service worker, editor | Check a regular expression filter before using it                                         |
+| `storage.local.get`, `storage.local.set`, `storage.local.remove`       | all                    | The encrypted vault; `remove` erases it when the passphrase is forgotten                  |
+| `storage.session.get`, `storage.session.set`, `storage.session.remove` | all                    | In memory: the key, the readable profiles, the outcome of the last change; `remove` locks |
+| `storage.onChanged.addListener`                                        | service worker, editor | React to an edit, a lock or an unlock, from any window                                    |
+| `action.setBadgeText`, `setBadgeBackgroundColor`, `setTitle`           | service worker         | Toolbar badge: number of live header changes, "off" or "lock"                             |
+| `runtime.onInstalled`, `runtime.onStartup`                             | service worker         | Start locked: no rules, nothing in memory                                                 |
+| `runtime.openOptionsPage`                                              | popup                  | "Open in a tab"                                                                           |
 
 There is no message passing between the parts of the extension: the editor writes to storage and
 the service worker reacts to the change.

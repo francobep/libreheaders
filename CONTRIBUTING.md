@@ -22,9 +22,13 @@ reason, stated up front.
 3. **No HTML from strings.** Build nodes with `h()` from `extension/lib/dom.js`.
 4. **Everything from outside is normalised first**: storage, files, messages. See
    `extension/lib/model.js`.
-5. **Behaviour has a test.** `tests/run.py` drives the real extension in a real browser; add a
+5. **Nothing readable reaches the disk.** Profiles are written only as the encrypted vault
+   (`extension/lib/vault.js`); everything else lives in `chrome.storage.session` and in session
+   rules, which the browser keeps in memory. New form controls are built with `h()`, which opts
+   them out of the browser's saving of typed text.
+6. **Behaviour has a test.** `tests/run.py` drives the real extension in a real browser; add a
    check that fails without your change.
-6. **Types are documented.** Functions carry JSDoc types, and `npm run typecheck` checks them.
+7. **Types are documented.** Functions carry JSDoc types, and `npm run typecheck` checks them.
 
 ## Setting up
 

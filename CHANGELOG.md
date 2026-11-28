@@ -16,9 +16,15 @@ First public version.
 - A global switch that pauses every change.
 - The same editor as a toolbar popup and as a full tab.
 - Export and import of profiles as JSON.
+- A passphrase, chosen on first use and asked for after every browser start, with a button to
+  lock, a form to change it, and a way to erase everything when it is forgotten.
 
 ### Security
 
+- Profiles are encrypted before they are stored: AES-256-GCM under a key derived from the
+  passphrase with PBKDF2-HMAC-SHA-256 (600 000 rounds). The passphrase and the key are not
+  stored. The readable profiles and the header rules exist in memory only, so no header is
+  changed until the passphrase is entered.
 - No network access: the content security policy allows no connections, so the extension cannot
   send anything anywhere.
 - Strict content security policy with Trusted Types: no inline script, no code or HTML from

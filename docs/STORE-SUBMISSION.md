@@ -33,6 +33,10 @@ All of these are met. The ones marked "audit" or "tests" are enforced by CI.
   archive from the release page, not a new one (see [RELEASING.md](RELEASING.md)).
 - **A published privacy policy.** [PRIVACY.md](../PRIVACY.md). Required by both stores because
   header values can be authentication information, even though they never leave the device.
+- **User data is stored securely, encrypted at rest.** Profiles reach the disk only as
+  AES-256-GCM ciphertext under a key derived from the user's passphrase; the passphrase and the
+  key are not stored, and the readable copy and the header rules exist in memory only. Audit and
+  tests. See "Decisions already made" below.
 - **Minimum browser version 120.** Tested in current Chrome and Edge; older versions are
   untested.
 
@@ -53,8 +57,9 @@ according to profiles and URL filters the user defines."
 **Remote code.** "No, I am not using remote code."
 
 **Data use.** The extension stores what the user types, which can be authentication information
-(tokens, cookies). It is not transmitted, sold or used for anything but building the rules.
-Declare it rather than answer "no data": the stores count data that is only stored locally.
+(tokens, cookies). It is stored on the device, encrypted with a passphrase only the user knows.
+It is not transmitted, sold or used for anything but building the rules. Declare it rather than
+answer "no data": the stores count data that is only stored locally.
 
 **Privacy policy URL.** `https://github.com/francobep/libreheaders/blob/main/PRIVACY.md`
 
@@ -62,20 +67,45 @@ Declare it rather than answer "no data": the stores count data that is only stor
 user selects. Do not name other browsers in the Edge listing, and do not use other extensions'
 names in either.
 
-**Notes for reviewers.** Add a request header `X-Test: 1`, open any page and look at the request
-in the developer tools' network panel; switch "Enabled" off to undo.
+**Notes for reviewers.** On first use the extension asks for a passphrase: any 8 characters
+will do, and it is asked for again after each browser start. Then add a request header
+`X-Test: 1`, open any page and look at the request in the developer tools' network panel; switch
+"Enabled" off to undo.
 
 **Images** (not in this repository yet). Chrome: at least one screenshot of 1280x800 or 640x400.
 Edge: a square logo (300x300 recommended) and screenshots of 1280x800 or 640x480.
 `python3 tests/run.py --screenshots DIR` saves 1280x800 screenshots of the real editor.
 
-## Open question
+## Decisions already made
 
-**Must header values be encrypted at rest?** The Chrome policy says to handle authentication
-information securely; its FAQ goes further and says user data must be stored with strong
-encryption, and the Edge policy asks for secure cryptography when storing personal information.
-LibreHeaders stores what the user types in the extension's local storage, unencrypted, like
-other header editors. Encrypting that copy would not change much: the browser keeps the installed
-header rules, values included, in its own unencrypted storage, which an extension cannot
-control. This is documented in the README and in [THREAT-MODEL.md](THREAT-MODEL.md). It is the
-publisher's call whether to raise it with the stores before submitting.
+**Profiles are encrypted with a passphrase, and readable in memory only.** Header values are
+often tokens or cookies, and the stores have rules for storing them, as read on 2026-11-28:
+
+- Chrome Web Store program policies: "Keep authentication information secure."
+- Chrome's user data FAQ, question 9: "Extensions must transmit user data over a secure connection
+  (e.g. HTTPS, WSS) and stored at rest using a strong encryption method such as RSA or AES."
+- Edge Add-ons policy 1.2: extensions "must keep authentication information secure." Policy
+  1.5.5: "Your extension must only use modern and secure cryptography methods to collect, store,
+  or transmit personal information."
+
+None of them says where an encryption key may be kept. Encrypting with a key kept in the same
+browser profile would have met the letter of these rules without protecting much, and a header
+editor cannot avoid the question by storing nothing: the header values are the product. So the
+key is derived from a passphrase that is not stored anywhere (PBKDF2-HMAC-SHA-256, 600 000
+rounds), the profiles are sealed with AES-256-GCM, and nothing readable is left on disk:
+
+- the readable profiles and the key are in `chrome.storage.session`, which the browser keeps in
+  memory;
+- the header rules are session rules, also in memory; the browser would write dynamic rules to
+  disk as plain text;
+- every box of the editor opts out of the browser's saving of typed text, which would otherwise
+  copy header values to the files tabs are restored from.
+
+The cost is real and was accepted: the passphrase is asked for after every browser start, no
+header is changed until it is entered, and a forgotten passphrase means erasing the profiles.
+Please do not propose a key stored on the device, dynamic rules or an unencrypted mode without a
+design that clearly meets the rules above. The limits of this design are in
+[THREAT-MODEL.md](THREAT-MODEL.md).
+
+Exported files are the user's own copy, made on request, and are not encrypted; the editor says
+so next to the buttons.

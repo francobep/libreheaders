@@ -151,3 +151,42 @@ input.color {
   flex: 1 1 100%;
   margin: 0;
 }
+
+.gate {
+  max-width: 460px;
+}
+
+body.tab .gate {
+  margin: 48px auto 0;
+}
+
+.gate h1 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.gate > button {
+  margin-top: 16px;
+}
+
+form.passphrase {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+form.passphrase input {
+  flex: 1 1 180px;
+}
+
+form.passphrase .problem {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--danger);
+  font-size: 12.5px;
+}
+
+form.passphrase .problem:empty {
+  display: none;
+}

@@ -28,15 +28,17 @@ In scope, for example:
 - headers being applied to requests that the active profile's filters do not match, or while the
   extension is paused;
 - the extension making a network request of its own;
+- any part of a profile (names, header names or values, filters) readable in a file on disk,
+  other than a file you exported, or readable after locking;
 - a way around one of the promises in [README.md](README.md) or a check in
   [`tools/audit.py`](tools/audit.py);
 - a release archive that does not match its tag.
 
 Known and documented, so not vulnerabilities on their own (see
-[docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)): header values are stored unencrypted in the
-browser profile; a header with no URL filter goes to every site; a filter limits which requests
-are changed, not which page causes them; someone with access to your browser profile can read
-your settings.
+[docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)): the stored profiles are only as hard to open as
+the passphrase is to guess; while unlocked they are readable in the browser's memory; exported
+files are not encrypted; a header with no URL filter goes to every site; a filter limits which
+requests are changed, not which page causes them.
 
 ## How the project protects itself
 

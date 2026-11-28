@@ -30,6 +30,8 @@ const PROPERTIES = /** @type {const} */ ([
 
 /** @type {ReadonlySet<string>} */
 const ALLOWED = new Set(PROPERTIES);
+/** @type {ReadonlySet<string>} */
+const LISTENERS = new Set(['onclick', 'oninput', 'onchange', 'onsubmit']);
 
 /**
  * @typedef {typeof PROPERTIES[number]} PropertyName
@@ -53,6 +55,7 @@ const ALLOWED = new Set(PROPERTIES);
  *   onclick?: Listener<E, MouseEvent>,
  *   oninput?: Listener<E, Event>,
  *   onchange?: Listener<E, Event>,
+ *   onsubmit?: Listener<E, SubmitEvent>,
  * } & { [A in `aria-${string}`]?: string }
  *   & { [P in Extract<keyof E, PropertyName>]?: E[P] }} Props
  */
@@ -63,6 +66,11 @@ const ALLOWED = new Set(PROPERTIES);
  * Children are appended before properties are set so that `value` works on a
  * <select>. Null, undefined and false children are skipped, which allows
  * `condition && h(...)`.
+ *
+ * Every form control gets autocomplete="off" unless it asks for something
+ * else. Without it the browser copies what is typed into a tab to the files
+ * it restores closed tabs from, and a header value would reach the disk
+ * unencrypted that way. (Password boxes are never copied there.)
  *
  * @template {keyof HTMLElementTagNameMap} K
  * @param {K} tag
@@ -82,7 +90,7 @@ export function h(tag, props, ...children) {
       Object.assign(el.dataset, value);
     } else if (key === 'style') {
       Object.assign(el.style, value);
-    } else if (key === 'onclick' || key === 'oninput' || key === 'onchange') {
+    } else if (LISTENERS.has(key)) {
       el.addEventListener(key.slice(2), /** @type {EventListener} */ (value));
     } else if (key === 'role' || key.startsWith('aria-')) {
       el.setAttribute(key, String(value));
@@ -91,6 +99,9 @@ export function h(tag, props, ...children) {
     } else {
       throw new Error(`h(): property "${key}" is not allowed`);
     }
+  }
+  if (el.matches('input, select, textarea') && !el.hasAttribute('autocomplete')) {
+    el.setAttribute('autocomplete', 'off');
   }
   return el;
 }
