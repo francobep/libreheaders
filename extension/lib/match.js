@@ -95,7 +95,7 @@ export function patternToRegExp(pattern) {
   for (const character of rest) {
     if (character === '*') source += '.*';
     else if (character === '^') source += '(?:[^A-Za-z0-9_.%-]|$)';
-    else source += character.replace(/[\\$.|?+()[\]{}]/, '\\$&');
+    else source += character.replace(/[\\$.|?+()[\]{}]/g, '\\$&');
   }
   return new RegExp(anchoredEnd ? `${source}$` : source, 'i');
 }
