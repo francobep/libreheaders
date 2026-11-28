@@ -168,6 +168,18 @@ class Browser:
     def targets(self) -> list[dict]:
         return self.send("Target.getTargets")["targetInfos"]
 
+    def click_action(self, extension: str, url_suffix: str) -> None:
+        """Brings the tab showing that address to the front and does what a click on the
+        extension's toolbar button does there."""
+        shown = [info for info in self.targets() if info["url"].endswith(url_suffix)]
+        pages = [info["targetId"] for info in shown if info["type"] == "page"]
+        tabs = self.send("Target.getTargets", {"filter": [{"type": "tab"}]})["targetInfos"]
+        found = [info["targetId"] for info in tabs if info["url"].endswith(url_suffix)]
+        if len(found) != 1 or len(pages) != 1:
+            raise CdpError(f"{len(found)} tabs end in {url_suffix}, wanted exactly one")
+        self.send("Target.activateTarget", {"targetId": pages[0]})
+        self.send("Extensions.triggerAction", {"id": extension, "targetId": found[0]})
+
     def attach(self, url_suffix: str, kind: str = "page", timeout: float = 10) -> Page:
         """Attaches to a target the browser opened itself (service worker, toolbar popup)."""
         deadline = time.monotonic() + timeout
@@ -316,6 +328,8 @@ class _Quiet(BaseHTTPRequestHandler):
 
     def reply(self, status: int, body: bytes, headers: list[tuple[str, str]] = ()) -> None:
         self.send_response(status)
+        # Lets a test page served by one of these servers read the reply of another.
+        self.send_header("Access-Control-Allow-Origin", "*")
         for name, value in headers:
             self.send_header(name, value)
         self.send_header("Content-Length", str(len(body)))

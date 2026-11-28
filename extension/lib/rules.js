@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The LibreHeaders authors
 //
-// Compiles the active profile into declarativeNetRequest rules. The editor
-// calls the same function to show per-row problems, so what the UI flags is
-// exactly what the service worker leaves out.
+// Compiles the profiles that are switched on into declarativeNetRequest rules.
+// The editor calls the same function to show per-row problems, so what the UI
+// flags is exactly what the service worker leaves out.
 //
 // The browser applies the rules itself: this extension never sees a request,
 // a response or a header value that it did not write.
 
-import { activeProfile } from './model.js';
+import { narrows } from './model.js';
 
 /**
  * @typedef {import('./model.js').State} State
@@ -29,14 +29,16 @@ import { activeProfile } from './model.js';
  */
 
 /**
- * Which requests a rule applies to. Exactly one of the three filters is set,
- * or none for "every request".
+ * Which requests a rule applies to. At most one of the first three is set;
+ * with none of them the rule is for every site. The last two narrow it.
  *
  * @typedef {object} Condition
  * @property {readonly string[]} resourceTypes
  * @property {string[]} [requestDomains]
  * @property {string} [urlFilter]
  * @property {string} [regexFilter]
+ * @property {string[]} [excludedRequestDomains]  Sites that are left out.
+ * @property {string[]} [initiatorDomains]  Only requests made by pages of these sites.
  */
 
 /**
@@ -53,9 +55,21 @@ import { activeProfile } from './model.js';
  * A row that is left out, and why.
  *
  * @typedef {object} Problem
+ * @property {string} profileId
  * @property {Section} section
  * @property {string} id  The row's id.
  * @property {string} message
+ */
+
+/**
+ * What one profile comes to.
+ *
+ * @typedef {object} Outcome
+ * @property {string} id  The profile's id.
+ * @property {number} changes  Header changes that can be applied.
+ * @property {number} places  Conditions it applies under: one per usable site
+ *   row (all domains count as one), one for "every site", none for nowhere.
+ * @property {boolean} live  Its rules are installed.
  */
 
 /**
@@ -138,23 +152,35 @@ export function normalizeDomain(value) {
 }
 
 /**
- * @param {FilterRow[]} filters
- * @returns {FilterRow[]}  The filters that actually restrict the profile.
+ * @param {Profile} profile
+ * @returns {FilterRow[]}  The rows of "Applies to" that are switched on and
+ *   filled in, and that count under the profile's scope: a profile for every
+ *   site ignores its list of sites.
  */
-function activeFilters(filters) {
-  return filters.filter((filter) => filter.enabled && filter.value.trim());
+export function usableFilters(profile) {
+  return profile.filters.filter(
+    (row) => row.enabled && row.value.trim() && (profile.scope === 'sites' || narrows(row.kind)),
+  );
+}
+
+/**
+ * @param {Profile} profile
+ * @returns {FilterRow[]}  The usable rows that name a site the profile is for.
+ */
+export function siteRows(profile) {
+  return usableFilters(profile).filter((row) => !narrows(row.kind));
 }
 
 /**
  * Names of request headers that look like credentials and are sent to every
- * site because the profile has no URL filter. Used for a warning in the
- * editor; nothing is blocked.
+ * site because the profile is set to apply everywhere. Used for a warning in
+ * the editor; nothing is blocked.
  *
  * @param {Profile} profile
  * @returns {string[]}
  */
 export function unfilteredSecrets(profile) {
-  if (activeFilters(profile.filters).length) return [];
+  if (profile.scope !== 'all') return [];
   const names = [];
   for (const row of profile.requestHeaders) {
     const name = row.name.trim();
@@ -164,22 +190,22 @@ export function unfilteredSecrets(profile) {
 }
 
 /**
- * @param {HeaderRow[]} rows
+ * @param {Profile} profile
  * @param {HeaderSection} section
  * @param {Problem[]} problems  Rows that cannot be applied are reported here.
  * @returns {HeaderChange[]}
  */
-function collectHeaders(rows, section, problems) {
+function collectHeaders(profile, section, problems) {
   /** @type {HeaderChange[]} */
   const out = [];
-  for (const row of rows) {
+  for (const row of profile[section]) {
     if (!row.enabled) continue;
     const name = row.name.trim();
     const value = row.value.trim();
     if (!name && !value) continue; // a row nobody has filled in yet
     /** @param {string} message */
     const fail = (message) => {
-      problems.push({ section, id: row.id, message });
+      problems.push({ profileId: profile.id, section, id: row.id, message });
     };
 
     if (!name) {
@@ -208,34 +234,51 @@ function collectHeaders(rows, section, problems) {
 }
 
 /**
- * One rule condition per URL filter (they are alternatives). An empty list
- * means "nothing may match": a profile whose filters are all broken must not
- * fall back to every URL, or a header meant for one site would leak to all.
+ * One rule condition per site row (they are alternatives). An empty list
+ * means "nothing may match". That is what a profile gets while it has no
+ * site, or only broken ones: it never falls back to every URL, or a header
+ * meant for one site would leak to all. Only a profile that was set to
+ * "every site" on purpose gets the condition that matches everything.
  *
- * @param {FilterRow[]} filters
+ * The rows that narrow a profile ("except", "from") are added to each
+ * condition. If one of them cannot be used the profile applies nowhere, for
+ * the same reason: it must never end up wider than what was asked for.
+ *
+ * @param {Profile} profile
  * @param {RegexCheck} isRegexSupported
  * @param {Problem[]} problems
  * @returns {Promise<Condition[]>}
  */
-async function collectConditions(filters, isRegexSupported, problems) {
-  const active = activeFilters(filters);
-  if (!active.length) return [{ resourceTypes: RESOURCE_TYPES }];
-
+async function collectConditions(profile, isRegexSupported, problems) {
   /** @type {string[]} */
   const domains = [];
+  /** @type {string[]} */
+  const excepted = [];
+  /** @type {string[]} */
+  const from = [];
   /** @type {Condition[]} */
   const conditions = [];
-  for (const filter of active) {
+  let brokenNarrowing = false;
+
+  for (const filter of usableFilters(profile)) {
     const value = filter.value.trim();
     /** @param {string} message */
     const fail = (message) => {
-      problems.push({ section: 'filters', id: filter.id, message });
+      problems.push({ profileId: profile.id, section: 'filters', id: filter.id, message });
     };
 
-    if (filter.kind === 'domain') {
+    if (filter.kind === 'domain' || narrows(filter.kind)) {
       const domain = normalizeDomain(value);
-      if (domain) domains.push(domain);
-      else fail('Enter a domain such as example.com.');
+      if (!domain) {
+        fail('Enter a domain such as example.com.');
+        if (narrows(filter.kind)) brokenNarrowing = true;
+      } else if (filter.kind === 'except') {
+        excepted.push(domain);
+      } else if (filter.kind === 'from') {
+        from.push(domain);
+      } else {
+        domains.push(domain);
+      }
     } else if (!PRINTABLE_ASCII.test(value)) {
       fail('Use plain ASCII without spaces (percent-encode other characters).');
     } else if (filter.kind === 'url') {
@@ -252,39 +295,56 @@ async function collectConditions(filters, isRegexSupported, problems) {
       }
     }
   }
+  if (brokenNarrowing) return [];
   if (domains.length) {
     conditions.unshift({ requestDomains: [...new Set(domains)], resourceTypes: RESOURCE_TYPES });
   }
-  return conditions;
+  if (profile.scope === 'all') conditions.push({ resourceTypes: RESOURCE_TYPES });
+
+  /** @type {Partial<Condition>} */
+  const narrowing = {};
+  if (excepted.length) narrowing.excludedRequestDomains = [...new Set(excepted)];
+  if (from.length) narrowing.initiatorDomains = [...new Set(from)];
+  return conditions.map((condition) => ({ ...condition, ...narrowing }));
 }
 
 /**
  * @param {State} state  Normalised state.
  * @param {RegexCheck} isRegexSupported
- * @returns {Promise<{ rules: HeaderRule[], problems: Problem[], applied: number }>}
- *   The rules to install, the rows that were left out and why, and how many
- *   header changes are live (for the badge).
+ * @returns {Promise<{ rules: HeaderRule[], problems: Problem[], outcomes: Outcome[], applied: number }>}
+ *   The rules to install, the rows that were left out and why, what each
+ *   profile comes to, and how many header changes are live (for the badge).
  */
 export async function compileRules(state, isRegexSupported) {
+  /** @type {HeaderRule[]} */
+  const rules = [];
   /** @type {Problem[]} */
   const problems = [];
-  const profile = activeProfile(state);
-  const requestHeaders = collectHeaders(profile.requestHeaders, 'requestHeaders', problems);
-  const responseHeaders = collectHeaders(profile.responseHeaders, 'responseHeaders', problems);
-  const conditions = await collectConditions(profile.filters, isRegexSupported, problems);
+  /** @type {Outcome[]} */
+  const outcomes = [];
+  let applied = 0;
 
-  const changes = requestHeaders.length + responseHeaders.length;
-  if (state.paused || !changes || !conditions.length) return { rules: [], problems, applied: 0 };
+  for (const [index, profile] of state.profiles.entries()) {
+    const requestHeaders = collectHeaders(profile, 'requestHeaders', problems);
+    const responseHeaders = collectHeaders(profile, 'responseHeaders', problems);
+    const conditions = await collectConditions(profile, isRegexSupported, problems);
+    const changes = requestHeaders.length + responseHeaders.length;
+    const live = !state.paused && profile.enabled && changes > 0 && conditions.length > 0;
+    outcomes.push({ id: profile.id, changes, places: conditions.length, live });
+    if (!live) continue;
 
-  /** @type {HeaderRule['action']} */
-  const action = { type: 'modifyHeaders' };
-  if (requestHeaders.length) action.requestHeaders = requestHeaders;
-  if (responseHeaders.length) action.responseHeaders = responseHeaders;
-  const rules = conditions.map((condition, index) => ({
-    id: index + 1,
-    priority: 1,
-    action,
-    condition,
-  }));
-  return { rules, problems, applied: changes };
+    /** @type {HeaderRule['action']} */
+    const action = { type: 'modifyHeaders' };
+    if (requestHeaders.length) action.requestHeaders = requestHeaders;
+    if (responseHeaders.length) action.responseHeaders = responseHeaders;
+    // When two rules change the same header of one request, the browser lets
+    // the rule with the higher priority decide. Earlier profiles get the
+    // higher numbers, so the order of the list is the order of precedence.
+    const priority = state.profiles.length - index;
+    for (const condition of conditions) {
+      rules.push({ id: rules.length + 1, priority, action, condition });
+    }
+    applied += changes;
+  }
+  return { rules, problems, outcomes, applied };
 }

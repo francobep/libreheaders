@@ -52,6 +52,7 @@ const LISTENERS = new Set(['onclick', 'oninput', 'onchange', 'onsubmit']);
  *   dataset?: Record<string, string>,
  *   style?: { background?: string },
  *   role?: string,
+ *   list?: string,
  *   onclick?: Listener<E, MouseEvent>,
  *   oninput?: Listener<E, Event>,
  *   onchange?: Listener<E, Event>,
@@ -92,7 +93,8 @@ export function h(tag, props, ...children) {
       Object.assign(el.style, value);
     } else if (LISTENERS.has(key)) {
       el.addEventListener(key.slice(2), /** @type {EventListener} */ (value));
-    } else if (key === 'role' || key.startsWith('aria-')) {
+    } else if (key === 'role' || key === 'list' || key.startsWith('aria-')) {
+      // "list" names the <datalist> with suggestions for a text box.
       el.setAttribute(key, String(value));
     } else if (ALLOWED.has(key)) {
       /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (el))[key] = value;

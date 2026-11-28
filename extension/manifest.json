@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "LibreHeaders",
   "version": "0.1.0",
-  "description": "Add, change or remove HTTP request and response headers, with profiles and URL filters.",
+  "description": "Add, change or remove HTTP request and response headers on the sites you choose, with profiles you switch on and off.",
   "homepage_url": "https://github.com/francobep/libreheaders",
   "minimum_chrome_version": "120",
   "icons": {

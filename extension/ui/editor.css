@@ -2,27 +2,38 @@
 /* Copyright (C) 2026 The LibreHeaders authors */
 
 body.popup {
-  width: 640px;
+  width: 780px;
 }
 
 body.tab #app {
-  max-width: 900px;
+  max-width: 1120px;
   margin: 0 auto;
 }
 
 #app {
-  padding: 12px 14px 14px;
+  padding: 12px 14px 16px;
 }
 
-.top {
+/* ---- the bar at the top ---- */
+
+.topbar {
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
-.top h1 {
-  margin: 0 auto 0 0;
+.topbar h1 {
+  margin: 0;
   font-size: 16px;
+}
+
+#summary {
+  margin-right: auto;
+}
+
+#summary.live {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .power {
@@ -33,23 +44,142 @@ body.tab #app {
   user-select: none;
 }
 
-.profile-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+#banner {
+  margin-top: 10px;
+}
+
+/* ---- profiles on the left, the selected one on the right ---- */
+
+.layout {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
   margin-top: 12px;
-  padding: 8px 10px;
+}
+
+body.popup .layout {
+  grid-template-columns: 216px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
   background: var(--panel);
   border-radius: var(--radius);
 }
 
-.profile-bar select {
-  flex: 0 1 160px;
+#profiles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.profile-bar .name {
-  flex: 1 1 100px;
+.profile-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+}
+
+.profile-item:hover {
+  border-color: var(--line);
+}
+
+.profile-item.selected {
+  background: var(--bg);
+  border-color: var(--line);
+}
+
+.profile-pick {
+  display: grid;
+  flex: 1;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 1px 8px;
+  align-items: center;
+  min-width: 0;
+  padding: 6px 0;
+  background: none;
+  border: 0;
+  text-align: left;
+}
+
+.profile-pick .dot {
+  grid-row: 1 / span 2;
+}
+
+.profile-pick .name {
+  grid-column: 2 / -1;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-pick .where {
+  display: flex;
+  grid-row: 2;
+  grid-column: 2;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.where .first {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.where .more {
+  flex: none;
+}
+
+.profile-item.off .name {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.profile-item.flagged .where::after {
+  flex: none;
+  color: var(--danger);
+  content: '· check';
+}
+
+.tag.here {
+  grid-row: 2;
+  grid-column: 3;
+  padding: 0 6px;
+  border-color: var(--accent);
+  color: var(--accent);
+  font-size: 11px;
+}
+
+#new-profile {
+  width: 100%;
+}
+
+.detail {
+  min-width: 0;
+}
+
+.detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.detail-head .name {
+  flex: 1 1 140px;
+  font-size: 15px;
+  font-weight: 600;
 }
 
 input.color {
@@ -63,24 +193,25 @@ input.color {
   cursor: pointer;
 }
 
-#banner {
-  margin-top: 10px;
+#profile-status {
+  min-height: 18px;
+  margin-top: 6px;
 }
+
+/* ---- the sections of a profile ---- */
 
 .block {
   margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
 }
 
 .block-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
-  margin-bottom: 6px;
-}
-
-.block-head h2 {
-  margin: 0;
-  font-size: 14px;
+  min-height: 30px;
+  margin-bottom: 8px;
 }
 
 .block-head .hint {
@@ -100,8 +231,13 @@ input.color {
   margin-bottom: 6px;
 }
 
-.row.filter {
-  grid-template-columns: 20px 130px minmax(0, 1fr) auto;
+.row.site {
+  grid-template-columns: 20px 140px minmax(0, 1fr) auto;
+}
+
+.detail-head button.icon {
+  font-size: 10px;
+  line-height: 20px;
 }
 
 .row.off input[type='text'],
@@ -133,24 +269,65 @@ input.color {
   border-color: var(--danger);
 }
 
-.foot {
+.row.matched input.value {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+#add-tab-site {
+  margin: 2px 0 4px 26px;
+}
+
+.try {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-top: 18px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
+  gap: 4px 10px;
+  margin-top: 10px;
 }
 
-.foot .hint {
-  flex: 1 1 100%;
+.try input {
+  flex: 1 1 280px;
+  max-width: 420px;
+}
+
+.try-result {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.try-result.yes {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Import, export and the passphrase: about the whole extension, under everything else. */
+.extras {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 16px;
+  margin-top: 28px;
+}
+
+.extras .block {
+  margin: 0;
+  padding: 12px 14px 14px;
+  background: var(--panel);
+  border: 0;
+  border-radius: var(--radius);
 }
 
 #message {
-  flex: 1 1 100%;
-  margin: 0;
+  margin-top: 8px;
 }
+
+/* ---- the passphrase forms ---- */
 
 .gate {
   max-width: 460px;

@@ -11,7 +11,8 @@ extension/
   background.js        service worker: encrypts and stores the profiles, installs the rules, paints the badge
   lib/
     model.js           data shapes; normalises everything that comes from outside
-    rules.js           compiles the active profile into declarativeNetRequest rules
+    rules.js           compiles the profiles that are on into declarativeNetRequest rules
+    match.js           tells the editor whether a profile would apply to an address
     vault.js           the only cryptography: a key from the passphrase, sealing and opening the vault
     store.js           every read and write of storage (always through the normalisers)
     dom.js             the only code that creates DOM nodes
@@ -25,8 +26,8 @@ extension/
   icons/
 ```
 
-`lib/model.js`, `lib/rules.js` and `lib/vault.js` use no browser extension API. They are pure
-functions over plain data, which is why the tests can exercise them directly.
+`lib/model.js`, `lib/rules.js`, `lib/match.js` and `lib/vault.js` use no browser extension API.
+They are pure functions over plain data, which is why the tests can exercise them directly.
 
 ## One direction of flow
 
@@ -60,17 +61,17 @@ causes exactly one more run (`scheduleApply()`).
 `storage.local` is on disk. `storage.session` is held in memory by the browser and is gone when
 it closes.
 
-| Key                               | Written by     | Content                                                              |
-| --------------------------------- | -------------- | -------------------------------------------------------------------- |
-| `vault` (`storage.local`)         | service worker | The profiles, encrypted: `{ version, iterations, salt, iv, data }`   |
-| `unlocked` (`storage.session`)    | editor         | The key and the salt and rounds it was derived with, while unlocked  |
-| `state` (`storage.session`)       | editor         | `{ version, paused, activeId, profiles: [...] }`, see `lib/model.js` |
-| `lock` (`storage.session`)        | editor         | A request to lock, carried out by the service worker                 |
-| `applyStatus` (`storage.session`) | service worker | Whether the browser accepted the rules and the vault was written     |
+| Key                               | Written by     | Content                                                                |
+| --------------------------------- | -------------- | ---------------------------------------------------------------------- |
+| `vault` (`storage.local`)         | service worker | The profiles, encrypted: `{ version, iterations, salt, iv, data }`     |
+| `unlocked` (`storage.session`)    | editor         | The key and the salt and rounds it was derived with, while unlocked    |
+| `state` (`storage.session`)       | editor         | `{ version, paused, selectedId, profiles: [...] }`, see `lib/model.js` |
+| `lock` (`storage.session`)        | editor         | A request to lock, carried out by the service worker                   |
+| `applyStatus` (`storage.session`) | service worker | Whether the browser accepted the rules and the vault was written       |
 
 Nothing read from storage is used as it is. `readSession()` passes the profiles through
 `normalizeState()`, which bounds every string and list, replaces malformed or duplicate ids,
-drops values of the wrong type and guarantees at least one profile and a valid active one. The
+drops values of the wrong type and guarantees at least one profile and a valid selected one. The
 key and the vault go through `normalizeUnlocked()` and `normalizeVault()`.
 
 The normaliser deliberately does not trim or reject header names and values: the editor saves
@@ -104,27 +105,48 @@ The editor's pages keep the readable profiles only while unlocked, and every for
 out of the browser's saving of typed text (`h()` in `lib/dom.js` sets `autocomplete="off"`), so
 the browser does not copy header values to the files it restores tabs from.
 
-## From a profile to rules
+## Profiles
 
-`compileRules(state, isRegexSupported)` returns the rules to install, the rows it left out with
-the reason for each, and the number of live header changes.
+A profile is a set of header changes and the answer to "where?". Profiles are independent
+switches (`enabled`): any number of them can be on. `selectedId` only says which one the editor
+shows.
+
+Where a profile applies is its `scope` and its `filters`:
+
+- `scope: 'sites'` (what a new profile has): the profile is for the sites in its list, each a
+  domain, a URL pattern or a regular expression. With no usable site it applies nowhere.
+- `scope: 'all'`: every request. It is only ever set by a click on "Every site".
+- Rows of two more kinds narrow either scope: "except" leaves a domain out, and "from" keeps only
+  the requests that pages of a domain make.
+
+## From profiles to rules
+
+`compileRules(state, isRegexSupported)` goes through every profile and returns the rules to
+install, the rows it left out with the reason for each, what each profile comes to, and the
+number of live header changes.
 
 1. **Headers.** Each enabled row becomes one header operation. A row is left out, with a message,
    when its name is not a valid HTTP token, its value contains a line break, or it asks for
    "append" on a request header that Chrome does not append to.
-2. **Conditions.** URL filters are alternatives. All domain filters become one condition
+2. **Conditions.** The sites are alternatives. All domains become one condition
    (`requestDomains`); each URL pattern and each regular expression becomes its own. Regular
-   expressions are checked with the browser's `isRegexSupported` first.
-3. **Rules.** One rule per condition, all with the same `modifyHeaders` action, all listing every
-   resource type explicitly (without that list a rule would skip page navigations).
+   expressions are checked with the browser's `isRegexSupported` first. A profile for every site
+   gets one condition that matches everything. "Except" rows become `excludedRequestDomains` and
+   "from" rows `initiatorDomains` on each of them.
+3. **Rules.** One rule per condition, all with the profile's `modifyHeaders` action, all listing
+   every resource type explicitly (without that list a rule would skip page navigations). Rule
+   ids run on across profiles.
+4. **Precedence.** A profile's rules get the priority of its place in the list, the first
+   profile the highest. When two rules change the same header of a request the browser lets the
+   higher priority decide for Set and Remove, and applies both Appends.
 
-Two cases are kept apart on purpose:
+A profile ends up with no rule at all, never with a wider one, when:
 
-- **No filter at all**: one rule that matches every request.
-- **Filters, all of them invalid**: no rule. A profile that was meant for one site must not start
-  applying to every site because of a typo.
+- it is switched off, or everything is paused;
+- it has no site yet, or its sites are all invalid, switched off or blank;
+- a row that narrows it cannot be used.
 
-When the profile is paused there are no rules either.
+A profile that was meant for one site must not start applying to every site because of a typo.
 
 The editor calls the same `compileRules()` to mark rows, so what the page flags is exactly what
 the service worker leaves out.
@@ -141,10 +163,19 @@ it, and the next change in storage starts it again.
 
 ## The editor
 
-One module serves both the popup and the full tab; the body class decides whether the file
-buttons and the form that changes the passphrase are shown. It builds its interface with `h()`
-from `lib/dom.js`; the HTML files contain only an empty container and a module script tag. While
-the profiles are locked it shows the forms of `ui/gate.js` instead.
+One module serves both the popup and the full tab: the list of profiles on the left, the
+selected one on the right, with "Applies to" before the headers. The body class decides whether
+the file buttons and the form that changes the passphrase are shown. It builds its interface with
+`h()` from `lib/dom.js`; the HTML files contain only an empty container and a module script tag.
+While the profiles are locked it shows the forms of `ui/gate.js` instead.
+
+`lib/match.js` answers "would this profile apply to this address?" in the page, following the
+matching rules the browser documents for each kind of row. It is used for "Try an address" and
+for the mark on the profiles that concern the tab under the popup. It decides nothing: the
+browser applies the rules, and the tests compare the two on a list of sites and requests.
+
+The popup asks which tab it was opened over (`tabs.query`, the one `tabs` call in the code) to
+offer that tab's site and to place those marks. The address stays in the page.
 
 Every edit is saved after a short delay, and immediately when the page is hidden, because a
 popup can close at any moment. When the state changes in another window the editor redraws,

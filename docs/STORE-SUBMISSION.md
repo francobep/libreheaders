@@ -43,7 +43,7 @@ All of these are met. The ones marked "audit" or "tests" are enforced by CI.
 ## What to enter in the forms
 
 **Single purpose.** "LibreHeaders adds, changes or removes HTTP request and response headers
-according to profiles and URL filters the user defines."
+on the sites the user chooses, according to profiles the user defines."
 
 **Permission justifications.**
 
@@ -51,15 +51,20 @@ according to profiles and URL filters the user defines."
   applies them; the extension does not observe requests.
 - `storage`: keeps the user's profiles on the device.
 - Host permission (all sites): the browser only changes headers for sites the extension has
-  access to, and the user chooses the sites through URL filters. No page content is read or
-  changed, and the extension makes no network request.
+  access to, and the user chooses the sites, profile by profile. It also lets the toolbar popup
+  see the address of the tab it is opened over, to offer adding that site to a profile. No page
+  content is read or changed, and the extension makes no network request.
 
 **Remote code.** "No, I am not using remote code."
 
 **Data use.** The extension stores what the user types, which can be authentication information
 (tokens, cookies). It is stored on the device, encrypted with a passphrase only the user knows.
 It is not transmitted, sold or used for anything but building the rules. Declare it rather than
-answer "no data": the stores count data that is only stored locally.
+answer "no data": the stores count data that is only stored locally. The popup also reads the
+address of the current tab while it is open; that address is used on the device, is not kept,
+and becomes part of the stored profiles only when the user adds the site. Whether a store's form
+counts that as "web history" or "user activity" is for the publisher to read in the form's own
+definitions at submission time; [PRIVACY.md](../PRIVACY.md) describes it either way.
 
 **Privacy policy URL.** `https://github.com/francobep/libreheaders/blob/main/PRIVACY.md`
 
@@ -68,9 +73,11 @@ user selects. Do not name other browsers in the Edge listing, and do not use oth
 names in either.
 
 **Notes for reviewers.** On first use the extension asks for a passphrase: any 8 characters
-will do, and it is asked for again after each browser start. Then add a request header
-`X-Test: 1`, open any page and look at the request in the developer tools' network panel; switch
-"Enabled" off to undo.
+will do, and it is asked for again after each browser start. A new profile is sent nowhere until
+it has a site, so: open any page, click the toolbar button, press the button that adds that
+page's site (it reads "Add" and the site's name), and enter a request header `X-Test: 1`. Reload
+the page and look at the request in the developer tools' network panel; switch "Enabled" off to
+undo.
 
 **Images** (not in this repository yet). Chrome: at least one screenshot of 1280x800 or 640x400.
 Edge: a square logo (300x300 recommended) and screenshots of 1280x800 or 640x480.

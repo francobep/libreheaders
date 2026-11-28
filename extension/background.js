@@ -4,8 +4,9 @@
 // Service worker. Whenever the editor changes the profiles in memory it
 //
 //   1. writes them to disk, encrypted (it is the only writer of the vault);
-//   2. hands the browser the header rules of the active profile, as session
-//      rules of declarativeNetRequest, which the browser keeps in memory only.
+//   2. hands the browser the header rules of the profiles that are on, as
+//      session rules of declarativeNetRequest, which the browser keeps in
+//      memory only.
 //
 // While the profiles are locked (after every browser start, until the
 // passphrase is entered) it makes sure no rule is installed and nothing is
@@ -15,7 +16,6 @@
 // registers no request listener: the rules are handed to the browser, which
 // applies them on its own.
 
-import { activeProfile } from './lib/model.js';
 import { compileRules } from './lib/rules.js';
 import { hasVault, persist, readSession } from './lib/store.js';
 
@@ -120,26 +120,28 @@ async function install(state, saveError) {
     status = { ok: false, error: errorMessage(error), rules: 0, saveError, at: Date.now() };
   }
   await chrome.storage.session.set({ applyStatus: status });
-  await paintBadge(state, status.ok ? compiled.applied : 0);
+  const live = compiled.outcomes.filter((outcome) => outcome.live).length;
+  await paintBadge(state.paused, status.ok ? compiled.applied : 0, status.ok ? live : 0);
 }
 
 /**
- * @param {State} state
+ * @param {boolean} paused
  * @param {number} applied  How many header changes are live.
+ * @param {number} profiles  How many profiles they come from.
  */
-async function paintBadge(state, applied) {
-  const profile = activeProfile(state);
-  if (state.paused) {
+async function paintBadge(paused, applied, profiles) {
+  if (paused) {
     await chrome.action.setBadgeBackgroundColor({ color: '#6b7280' });
     await chrome.action.setBadgeText({ text: 'off' });
     await chrome.action.setTitle({ title: 'LibreHeaders: paused' });
     return;
   }
-  await chrome.action.setBadgeBackgroundColor({ color: profile.color });
+  await chrome.action.setBadgeBackgroundColor({ color: '#0b8576' });
   await chrome.action.setBadgeText({ text: applied ? String(applied) : '' });
-  const noun = applied === 1 ? 'change' : 'changes';
+  const changes = applied === 1 ? '1 header change' : `${applied} header changes`;
+  const from = profiles === 1 ? '1 profile' : `${profiles} profiles`;
   await chrome.action.setTitle({
-    title: `LibreHeaders: ${profile.name} (${applied} header ${noun})`,
+    title: applied ? `LibreHeaders: ${changes} from ${from}` : 'LibreHeaders: nothing is changed',
   });
 }
 

@@ -8,9 +8,9 @@ Edge.
 
 Everything stays in the browser profile on your device. Nothing is synced to an account.
 
-- The profiles you create: their names, the header names and values you enter, and the URL
-  filters.
-- Which profile is active, and whether the extension is paused.
+- The profiles you create: their names, the header names and values you enter, and the sites
+  they apply to.
+- Which profiles are on, which one the editor shows, and whether the extension is paused.
 
 **On disk** (`chrome.storage.local`) there is only an encrypted copy of the above. It is
 encrypted with AES-256-GCM under a key derived from a passphrase you choose (PBKDF2-HMAC-SHA-256,
@@ -32,14 +32,20 @@ Nothing. LibreHeaders makes no network request, and it is not able to: its conte
 policy allows no connections, so the browser itself blocks any attempt. The project's tests check
 this from the extension's page and from its service worker (see [docs/AUDIT.md](docs/AUDIT.md)).
 
-The headers you configure are, of course, added to your own browser's requests to the sites that
-match your filters. That is the purpose of the extension, and it is the browser that sends them.
+The headers you configure are, of course, added to your own browser's requests to the sites
+your profiles are for. That is the purpose of the extension, and it is the browser that sends
+them.
 
 ## What it can see
 
-Nothing about your browsing. LibreHeaders does not observe requests or responses: it hands rules
-to the browser, which applies them without involving the extension. It has no content scripts
-and does not read pages, tabs, history or cookies.
+One thing about your browsing, and only when you ask: the address of the tab that the toolbar
+popup is opened over. The popup uses it to offer to add that site to a profile and to mark the
+profiles that concern that tab. The address stays in the popup and is gone when it closes. It
+is stored only if you add the site, and then as part of your encrypted profiles.
+
+Nothing else. LibreHeaders does not observe requests or responses: it hands rules to the
+browser, which applies them without involving the extension. It has no content scripts and does
+not read pages, other tabs, history or cookies.
 
 ## Exported files
 
@@ -53,7 +59,8 @@ LibreHeaders' handling of information follows the
 including its Limited Use requirements, and the
 [Microsoft Edge Add-ons developer policies](https://learn.microsoft.com/legal/microsoft-edge/extensions/developer-policies).
 In the stores' terms: the extension handles whatever you type into it, which can include
-authentication information such as tokens or cookies. It is used only to build the header rules
+authentication information such as tokens or cookies, and it looks at the address of the current
+tab while its popup is open. All of it is used only to build the header rules
 you asked for, on your device, and it is encrypted wherever it is stored at rest. Nothing is
 collected, sold, transferred to anyone, or used for advertising, profiling or any purpose
 unrelated to editing headers.

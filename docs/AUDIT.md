@@ -4,7 +4,7 @@ This guide is for someone who wants to check LibreHeaders rather than trust it. 
 reading order, says where every sensitive operation lives, and shows how to confirm that a
 release or an installed copy is the code in this repository.
 
-The extension is small on purpose: eight JavaScript files with no dependencies. Reading all of
+The extension is small on purpose: nine JavaScript files with no dependencies. Reading all of
 it takes a couple of hours.
 
 ## 1. Run the checks
@@ -21,32 +21,34 @@ content security policy, every browser API call, the one write to disk and the c
 
 ## 2. Read the code in this order
 
-| File                      | What to look for                                                                                 |
-| ------------------------- | ------------------------------------------------------------------------------------------------ |
-| `extension/manifest.json` | Permissions and the content security policy. Compare with [PERMISSIONS.md](PERMISSIONS.md).      |
-| `extension/lib/model.js`  | `normalizeState()` and `normalizeProfiles()`: how untrusted data is cleaned.                     |
-| `extension/lib/rules.js`  | `compileRules()`: the only place rules are made. Note what happens when every filter is invalid. |
-| `extension/lib/vault.js`  | The key derivation and the encryption: algorithms, parameters, where the random bytes come from. |
-| `extension/lib/store.js`  | What is on disk and what is in memory only. `persist()` is the one write to disk.                |
-| `extension/background.js` | `apply()`: the only place the vault is written and rules are installed. Short.                   |
-| `extension/lib/dom.js`    | `h()` and its property allow-list: the reason there is no HTML injection.                        |
-| `extension/ui/gate.js`    | The passphrase forms: what happens to a passphrase after it is typed.                            |
-| `extension/ui/editor.js`  | `importProfiles()`: what an imported file can and cannot do.                                     |
+| File                      | What to look for                                                                                         |
+| ------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `extension/manifest.json` | Permissions and the content security policy. Compare with [PERMISSIONS.md](PERMISSIONS.md).              |
+| `extension/lib/model.js`  | `normalizeState()` and `normalizeProfiles()`: how untrusted data is cleaned.                             |
+| `extension/lib/rules.js`  | `compileRules()`: the only place rules are made. Note every case in which a profile gets no rule at all. |
+| `extension/lib/match.js`  | The editor's own answer to "would this apply?". It decides nothing; the browser does.                    |
+| `extension/lib/vault.js`  | The key derivation and the encryption: algorithms, parameters, where the random bytes come from.         |
+| `extension/lib/store.js`  | What is on disk and what is in memory only. `persist()` is the one write to disk.                        |
+| `extension/background.js` | `apply()`: the only place the vault is written and rules are installed. Short.                           |
+| `extension/lib/dom.js`    | `h()` and its property allow-list: the reason there is no HTML injection.                                |
+| `extension/ui/gate.js`    | The passphrase forms: what happens to a passphrase after it is typed.                                    |
+| `extension/ui/editor.js`  | `importProfiles()`: what an imported file can and cannot do. `readTabUrl()`: the one look at a tab.      |
 
 ## 3. Where the sensitive operations are
 
 Each of these exists in exactly one place.
 
-| Operation                | Location                             | What to confirm                                                                                 |
-| ------------------------ | ------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| Network request          | Nowhere                              | No `fetch` in the code, and no `connect-src` in the content security policy                     |
-| Making rules             | `compileRules()` in `lib/rules.js`   | Only `modifyHeaders`; names and values validated; broken filters match nothing                  |
-| Installing rules         | `replaceRules()` in `background.js`  | The only call to `updateSessionRules`; there is no `updateDynamicRules`                         |
-| Reading a file from disk | `importProfiles()` in `ui/editor.js` | Size limit, then normalisation; profiles are added, never activated                             |
-| Writing to disk          | `persist()` in `lib/store.js`        | The only `storage.local.set`, and what it writes is the output of `seal()`                      |
-| Cryptography             | `lib/vault.js`                       | AES-GCM and PBKDF2 from Web Crypto, 600 000 rounds, `crypto.getRandomValues` for salt and nonce |
-| Handling the passphrase  | `ui/gate.js`, `lib/store.js`         | It goes to `createKey()` or `deriveKey()` and nowhere else; it is never stored                  |
-| Keeping readable data    | `lib/store.js`                       | `storage.session` only: the key, the profiles, the status                                       |
+| Operation                | Location                             | What to confirm                                                                                                 |
+| ------------------------ | ------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| Network request          | Nowhere                              | No `fetch` in the code, and no `connect-src` in the content security policy                                     |
+| Making rules             | `compileRules()` in `lib/rules.js`   | Only `modifyHeaders`; names and values validated; no site, broken sites or a broken narrowing row match nothing |
+| Installing rules         | `replaceRules()` in `background.js`  | The only call to `updateSessionRules`; there is no `updateDynamicRules`                                         |
+| Reading a file from disk | `importProfiles()` in `ui/editor.js` | Size limit, then normalisation; profiles are added switched off                                                 |
+| Looking at a tab         | `readTabUrl()` in `ui/editor.js`     | The only `chrome.tabs` call; popup only; the address is kept in a variable and never stored by itself           |
+| Writing to disk          | `persist()` in `lib/store.js`        | The only `storage.local.set`, and what it writes is the output of `seal()`                                      |
+| Cryptography             | `lib/vault.js`                       | AES-GCM and PBKDF2 from Web Crypto, 600 000 rounds, `crypto.getRandomValues` for salt and nonce                 |
+| Handling the passphrase  | `ui/gate.js`, `lib/store.js`         | It goes to `createKey()` or `deriveKey()` and nowhere else; it is never stored                                  |
+| Keeping readable data    | `lib/store.js`                       | `storage.session` only: the key, the profiles, the status                                                       |
 
 Useful searches:
 
@@ -64,7 +66,8 @@ grep -n "content_security_policy" -A2 extension/manifest.json
 
 - `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`
 - `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `sendBeacon`
-- `chrome.webRequest`, `chrome.tabs`, `chrome.scripting`, `chrome.cookies`
+- `chrome.webRequest`, `chrome.scripting`, `chrome.cookies`, or any use of `chrome.tabs` other
+  than the one `tabs.query` in `ui/editor.js`
 - `chrome.storage.sync`, `localStorage`, `document.cookie`
 - `updateDynamicRules` (the browser writes dynamic rules to disk as plain text)
 - `crypto.subtle` outside `lib/vault.js`, an algorithm other than AES-GCM, PBKDF2 and SHA-256, or
@@ -121,6 +124,11 @@ Be aware of the gaps:
 - The search for readable profile data covers the files of the browser profile on Linux, while
   the browser runs and after it is closed. Other systems keep the same data under other names;
   that is not exercised. Memory, swap and hibernation files are outside what a test can search.
+- The address tester (`lib/match.js`) is compared with the browser on sixteen pairs of a site
+  row and a request. That shows the two agree on the documented rules, not on every pattern.
+- What "From pages of" does on navigations (a typed address is not changed, a followed link is)
+  is what Chrome and Edge 158 were seen to do in the tests; the browser's documentation only
+  says that the row is matched against the request's initiator.
 - After the restart in the tests the extension is loaded again, because a profile does not keep
   an extension that was loaded through the debugging pipe. An installed extension is started by
   the browser instead; both paths run the same `apply()`.
