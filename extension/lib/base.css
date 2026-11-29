@@ -6,6 +6,10 @@
  * (buttons, boxes, switches, tags) the pages are built from. Colours are
  * chosen in pairs that keep text at 4.5:1 and the edges of controls at 3:1
  * against the three backgrounds, in both themes.
+ *
+ * LibreProxy and LibreHeaders are siblings and share this sheet: the two
+ * copies differ only in the line above and in the accent colour. A part that
+ * only one of them uses is therefore still here.
  */
 
 :root {
@@ -259,9 +263,15 @@ button:active:not(:disabled) {
   background: var(--sunken);
 }
 
-button:disabled {
+button:disabled,
+button.danger:disabled,
+button.quiet:disabled {
   border-color: var(--line);
   color: var(--faint);
+}
+
+button.quiet:disabled {
+  border-color: transparent;
 }
 
 button.primary {
@@ -698,8 +708,9 @@ button.chip .dot {
   gap: 8px;
   align-items: center;
   padding: 8px 14px;
+  max-width: min(560px, calc(100vw - 32px));
   background: var(--text);
-  border-radius: 999px;
+  border-radius: 12px;
   box-shadow: var(--shadow);
   color: var(--bg);
   font-weight: 500;
@@ -720,6 +731,10 @@ button.chip .dot {
   border-color: currentColor;
 }
 
+.toast button:focus-visible {
+  outline-color: currentColor;
+}
+
 dialog {
   max-width: min(460px, calc(100vw - 32px));
   padding: 20px;
@@ -734,12 +749,24 @@ dialog::backdrop {
   background: rgb(10 14 20 / 45%);
 }
 
+/* Words for a screen reader only, such as what link() adds to a link. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 [hidden] {
   display: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     transition: none !important;
     animation: none !important;
   }
@@ -755,6 +782,12 @@ dialog::backdrop {
 
   input.switch {
     border-color: ButtonText;
+  }
+
+  /* The drawn arrow is a background, which is dropped here: use the system's. */
+  select {
+    appearance: auto;
+    background-image: none;
   }
 
   button.chip.on,

@@ -1136,13 +1136,13 @@ def hardening(t: Env) -> None:
           const again = await v.seal(key, 'profiles');
           const altered = {...vault, data: (vault.data[0] === 'A' ? 'B' : 'A') + vault.data.slice(1)};
           return {
-            opens: await v.open(key, vault),
+            opens: await v.unseal(key, vault),
             sameKey: (await v.deriveKey('one passphrase', key)).key === key.key,
             otherKey: (await v.deriveKey('One passphrase', key)).key === key.key,
             saltReused: key.salt === other.salt || key.key === other.key,
             nonceReused: vault.iv === again.iv || vault.data === again.data,
-            wrongKey: await v.open(other, vault),
-            altered: await v.open(key, altered),
+            wrongKey: await v.unseal(other, vault),
+            altered: await v.unseal(key, altered),
             weak: v.normalizeVault({...vault, iterations: 1000}),
             malformed: [v.normalizeVault({...vault, salt: 'AAAA'}), v.normalizeVault({...vault, version: 2})],
             intact: v.normalizeVault(vault) !== null,

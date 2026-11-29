@@ -58,18 +58,18 @@ Lets an extension keep data in the browser profile.
 This is the complete list. It is the `chrome_api` entry of the policy in
 [`tools/audit.py`](../tools/audit.py).
 
-| API                                                                    | Where                  | Purpose                                                                                                                           |
-| ---------------------------------------------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `declarativeNetRequest.updateSessionRules`, `getSessionRules`          | service worker         | Replace the installed rules with those of the profiles that are on                                                                |
-| `declarativeNetRequest.isRegexSupported`                               | service worker, editor | Check a regular expression filter before using it                                                                                 |
-| `storage.local.get`, `storage.local.set`, `storage.local.remove`       | all                    | The encrypted vault; `remove` erases it when the passphrase is forgotten                                                          |
-| `storage.session.get`, `storage.session.set`, `storage.session.remove` | all                    | In memory: the key, the readable profiles, the outcome of the last change, the popup's note that asks for "About"; `remove` locks |
-| `storage.onChanged.addListener`                                        | service worker, editor | React to an edit, a lock or an unlock, from any window                                                                            |
-| `action.setBadgeText`, `setBadgeBackgroundColor`, `setTitle`           | service worker         | Toolbar badge: number of live header changes, "off" or "lock"                                                                     |
-| `runtime.onInstalled`, `runtime.onStartup`                             | service worker         | Start locked: no rules, nothing in memory                                                                                         |
-| `runtime.openOptionsPage`                                              | popup                  | "Open in a tab", and "About"                                                                                                      |
-| `runtime.getManifest`                                                  | editor                 | The version number shown in "About" and at the bottom of the page                                                                 |
-| `tabs.query`                                                           | popup                  | The address of the tab the popup is over: to offer its site, and to mark profiles                                                 |
+| API                                                                                 | Where                  | Purpose                                                                                                                           |
+| ----------------------------------------------------------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `declarativeNetRequest.updateSessionRules`, `declarativeNetRequest.getSessionRules` | service worker         | Replace the installed rules with those of the profiles that are on                                                                |
+| `declarativeNetRequest.isRegexSupported`                                            | service worker, editor | Check a regular expression filter before using it                                                                                 |
+| `storage.local.get`, `storage.local.set`, `storage.local.remove`                    | all                    | The encrypted vault; `remove` erases it when the passphrase is forgotten                                                          |
+| `storage.session.get`, `storage.session.set`, `storage.session.remove`              | all                    | In memory: the key, the readable profiles, the outcome of the last change, the popup's note that asks for "About"; `remove` locks |
+| `storage.onChanged.addListener`                                                     | service worker, editor | React to an edit, a lock or an unlock, from any window                                                                            |
+| `action.setBadgeText`, `action.setBadgeBackgroundColor`, `action.setTitle`          | service worker         | Toolbar badge: number of live header changes, "off" or "lock"                                                                     |
+| `runtime.onInstalled`, `runtime.onStartup`                                          | service worker         | Start locked: no rules, nothing in memory                                                                                         |
+| `runtime.openOptionsPage`                                                           | popup                  | "Open in a tab", and "About"                                                                                                      |
+| `runtime.getManifest`                                                               | editor                 | The version number shown in "About" and at the bottom of the page                                                                 |
+| `tabs.query`                                                                        | popup                  | The address of the tab the popup is over: to offer its site, and to mark profiles                                                 |
 
 There is no message passing between the parts of the extension: the editor writes to storage and
 the service worker reacts to the change.

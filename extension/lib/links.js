@@ -9,6 +9,7 @@
 
 export const LINKS = Object.freeze({
   source: 'https://github.com/francobep/libreheaders',
+  authors: 'https://github.com/francobep/libreheaders/graphs/contributors',
   problems: 'https://github.com/francobep/libreheaders/issues',
   changes: 'https://github.com/francobep/libreheaders/blob/main/CHANGELOG.md',
   contributing: 'https://github.com/francobep/libreheaders/blob/main/CONTRIBUTING.md',

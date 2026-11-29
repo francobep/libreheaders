@@ -19,7 +19,7 @@
 // writer of the vault; the editor only ever removes it (eraseEverything()).
 
 import { normalizeState } from './model.js';
-import { createKey, deriveKey, normalizeUnlocked, normalizeVault, open, seal } from './vault.js';
+import { createKey, deriveKey, normalizeUnlocked, normalizeVault, seal, unseal } from './vault.js';
 
 /**
  * @typedef {import('./model.js').State} State
@@ -104,7 +104,7 @@ export async function unlock(passphrase) {
   const vault = await readVault();
   if (!vault) return false;
   const unlocked = await deriveKey(passphrase, vault);
-  const plaintext = await open(unlocked, vault);
+  const plaintext = await unseal(unlocked, vault);
   if (plaintext === null) return false;
   /** @type {unknown} */
   let raw = null;
@@ -190,6 +190,6 @@ export async function eraseEverything() {
 export async function persist(unlocked, state) {
   const plaintext = JSON.stringify(state);
   const stored = await readVault();
-  if (stored && (await open(unlocked, stored)) === plaintext) return;
+  if (stored && (await unseal(unlocked, stored)) === plaintext) return;
   await chrome.storage.local.set({ vault: await seal(unlocked, plaintext) });
 }
