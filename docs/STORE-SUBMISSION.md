@@ -82,10 +82,19 @@ and look at the request in the developer tools' network panel; switch "Active" o
 the full tab, "About" lists what the extension can and cannot do; its links go to the project's
 pages and nothing is fetched from them.
 
-**Images** (not in this repository yet). Chrome: at least one screenshot of 1280x800 or 640x400.
-Edge: a square logo (300x300 recommended) and screenshots of 1280x800 or 640x480.
-`python3 tests/run.py --screenshots DIR` saves 1280x800 screenshots of the real editor, of
-"About" and of the passphrase screens.
+**Listing text and images.** They are in [`store/`](../store/), ready to upload:
+
+- `description.txt`: the long description. The short one is the manifest's `description`.
+- `screenshot-1` to `screenshot-4`, 1280x800: Chrome asks for at least one and takes five;
+  Edge takes the same size.
+- `promo-small-440x280.png` and `promo-marquee-1400x560.png`: Chrome's promotional images. Both
+  are optional, but a listing without the small one is shown after those that have it.
+- `logo-300x300.png`: the square logo Edge asks for, drawn by `tools/make_icons.py`.
+
+The screenshots are pictures of the real pages, taken from the released code with made-up
+proxies and sites, and set on a background with a caption. Take them again when the interface
+changes; `python3 tests/run.py --screenshots DIR` saves plain 1280x800 pictures of the pages to
+start from.
 
 ## Decisions already made
 
