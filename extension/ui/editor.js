@@ -801,7 +801,11 @@ function appliesBlock(profile) {
           'Nothing is sent anywhere yet. Add the sites these headers are for, ',
           'or choose "Every site".',
         ),
-    h('div', { class: 'rows' }, rows.map((row, index) => siteRow(profile, row, index + 1, hint))),
+    h(
+      'div',
+      { class: 'rows' },
+      rows.map((row, index) => siteRow(profile, row, index + 1, hint)),
+    ),
     h(
       'div',
       { class: 'row-actions' },
@@ -1215,7 +1219,11 @@ function syncBanner() {
     bannerBox.replaceChildren();
     return;
   }
-  const body = h('div', null, lines.map((line) => h('p', null, line)));
+  const body = h(
+    'div',
+    null,
+    lines.map((line) => h('p', null, line)),
+  );
   bannerBox.replaceChildren(icon('warning'), body);
 }
 
