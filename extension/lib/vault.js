@@ -217,7 +217,7 @@ export async function seal(unlocked, plaintext) {
  *   vault was sealed with, or when the vault was altered: AES-GCM
  *   authenticates the data, so either way nothing comes out.
  */
-export async function open(unlocked, vault) {
+export async function unseal(unlocked, vault) {
   const iv = fromBase64(vault.iv, IV_BYTES);
   const data = fromBase64(vault.data);
   if (!iv || !data) return null;

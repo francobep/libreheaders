@@ -12,9 +12,9 @@
 // passphrase is entered) it makes sure no rule is installed and nothing is
 // left in memory.
 //
-// It has no network access (the content security policy allows none) and
-// registers no request listener: the rules are handed to the browser, which
-// applies them on its own.
+// It can connect to nothing (the content security policy allows no
+// connections) and registers no request listener: the rules are handed to
+// the browser, which applies them on its own.
 
 import { compileRules } from './lib/rules.js';
 import { hasVault, persist, readSession } from './lib/store.js';
@@ -138,10 +138,12 @@ async function paintBadge(paused, applied, profiles) {
   }
   await chrome.action.setBadgeBackgroundColor({ color: '#0b8576' });
   await chrome.action.setBadgeText({ text: applied ? String(applied) : '' });
-  const changes = applied === 1 ? '1 header change' : `${applied} header changes`;
+  const changes = applied === 1 ? '1 header' : `${applied} headers`;
   const from = profiles === 1 ? '1 profile' : `${profiles} profiles`;
   await chrome.action.setTitle({
-    title: applied ? `LibreHeaders: ${changes} from ${from}` : 'LibreHeaders: nothing is changed',
+    title: applied
+      ? `LibreHeaders: changing ${changes} · ${from} on`
+      : 'LibreHeaders: no headers are being changed',
   });
 }
 

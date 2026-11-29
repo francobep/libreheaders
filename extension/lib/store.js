@@ -8,6 +8,7 @@
 //                                            state        the profiles (see model.js)
 //                                            lock         a request to lock (see lock())
 //                                            applyStatus  what the service worker did last
+//                                            intent       the popup asking the tab for "About"
 //
 // Header values, which can be tokens or cookies, are therefore never on disk
 // in a readable form: the browser forgets session storage when it closes, and
@@ -18,7 +19,7 @@
 // writer of the vault; the editor only ever removes it (eraseEverything()).
 
 import { normalizeState } from './model.js';
-import { createKey, deriveKey, normalizeUnlocked, normalizeVault, open, seal } from './vault.js';
+import { createKey, deriveKey, normalizeUnlocked, normalizeVault, seal, unseal } from './vault.js';
 
 /**
  * @typedef {import('./model.js').State} State
@@ -103,7 +104,7 @@ export async function unlock(passphrase) {
   const vault = await readVault();
   if (!vault) return false;
   const unlocked = await deriveKey(passphrase, vault);
-  const plaintext = await open(unlocked, vault);
+  const plaintext = await unseal(unlocked, vault);
   if (plaintext === null) return false;
   /** @type {unknown} */
   let raw = null;
@@ -114,6 +115,26 @@ export async function unlock(passphrase) {
   }
   await chrome.storage.session.set({ unlocked, state: normalizeState(raw) });
   return true;
+}
+
+/**
+ * Asks the full-tab editor to show its "About" view; the popup has no room
+ * for it. The note is taken, and removed, by takeIntent().
+ *
+ * @returns {Promise<void>}
+ */
+export function askForAbout() {
+  return chrome.storage.session.set({ intent: 'about' });
+}
+
+/**
+ * @returns {Promise<boolean>}  True, once, when "About" was asked for.
+ */
+export async function takeIntent() {
+  const { intent } = await chrome.storage.session.get('intent');
+  if (intent === undefined) return false;
+  await chrome.storage.session.remove('intent');
+  return intent === 'about';
 }
 
 /**
@@ -169,6 +190,6 @@ export async function eraseEverything() {
 export async function persist(unlocked, state) {
   const plaintext = JSON.stringify(state);
   const stored = await readVault();
-  if (stored && (await open(unlocked, stored)) === plaintext) return;
+  if (stored && (await unseal(unlocked, stored)) === plaintext) return;
   await chrome.storage.local.set({ vault: await seal(unlocked, plaintext) });
 }

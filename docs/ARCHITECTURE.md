@@ -15,13 +15,17 @@ extension/
     match.js           tells the editor whether a profile would apply to an address
     vault.js           the only cryptography: a key from the passphrase, sealing and opening the vault
     store.js           every read and write of storage (always through the normalisers)
-    dom.js             the only code that creates DOM nodes
-    base.css           shared styles
+    dom.js             the only code that creates DOM nodes, icons and links
+    icons.js           the drawings of the icons, as path data
+    links.js           every address a link leads to: the project's own pages
+    base.css           shared styles: colours, type, buttons, boxes
   ui/
     editor.js          the editor, used as both the toolbar popup and the full-tab page
+    words.js           the labels and sentences of the editor
     gate.js            what the editor shows while locked: the passphrase forms
+    about.js           the "About" view of the tab
     popup.html         the editor in the popup
-    options.html       the editor in a tab, with import and export
+    options.html       the editor in a tab, with "Backup and passphrase" and "About"
     editor.css
   icons/
 ```
@@ -61,13 +65,14 @@ causes exactly one more run (`scheduleApply()`).
 `storage.local` is on disk. `storage.session` is held in memory by the browser and is gone when
 it closes.
 
-| Key                               | Written by     | Content                                                                |
-| --------------------------------- | -------------- | ---------------------------------------------------------------------- |
-| `vault` (`storage.local`)         | service worker | The profiles, encrypted: `{ version, iterations, salt, iv, data }`     |
-| `unlocked` (`storage.session`)    | editor         | The key and the salt and rounds it was derived with, while unlocked    |
-| `state` (`storage.session`)       | editor         | `{ version, paused, selectedId, profiles: [...] }`, see `lib/model.js` |
-| `lock` (`storage.session`)        | editor         | A request to lock, carried out by the service worker                   |
-| `applyStatus` (`storage.session`) | service worker | Whether the browser accepted the rules and the vault was written       |
+| Key                               | Written by     | Content                                                                 |
+| --------------------------------- | -------------- | ----------------------------------------------------------------------- |
+| `vault` (`storage.local`)         | service worker | The profiles, encrypted: `{ version, iterations, salt, iv, data }`      |
+| `unlocked` (`storage.session`)    | editor         | The key and the salt and rounds it was derived with, while unlocked     |
+| `state` (`storage.session`)       | editor         | `{ version, paused, selectedId, profiles: [...] }`, see `lib/model.js`  |
+| `lock` (`storage.session`)        | editor         | A request to lock, carried out by the service worker                    |
+| `applyStatus` (`storage.session`) | service worker | Whether the browser accepted the rules and the vault was written        |
+| `intent` (`storage.session`)      | popup          | A note that asks the tab for "About"; the tab removes it as it reads it |
 
 Nothing read from storage is used as it is. `readSession()` passes the profiles through
 `normalizeState()`, which bounds every string and list, replaces malformed or duplicate ids,
@@ -99,11 +104,19 @@ Web Crypto offers, and the extension takes no dependency to get another.
 - **Changing the passphrase.** `changePassphrase()` checks the current one, derives a key with a
   new salt and swaps it in; the service worker seals the vault again under it.
 - **Forgetting it.** `eraseEverything()` removes the vault. There is nothing else to do: the key
-  cannot be recovered without the passphrase.
+  cannot be recovered without the passphrase. The button that does it works only once the word
+  ERASE has been typed.
+
+A passphrase has 8 to 1000 characters; a longer one is refused with a message, never cut short.
+Before the key is derived it is put in Unicode form NFKC (`derive()` in `lib/vault.js`), so that
+the same passphrase typed on another keyboard or system, where an accented letter may arrive as
+two code points instead of one, still opens the vault.
 
 The editor's pages keep the readable profiles only while unlocked, and every form control opts
 out of the browser's saving of typed text (`h()` in `lib/dom.js` sets `autocomplete="off"`), so
-the browser does not copy header values to the files it restores tabs from.
+the browser does not copy header values to the files it restores tabs from. A passphrase box is
+exempt from that saving by its type; while "Show" turns it into a text box it opts out like the
+others, and it is a passphrase box again when the form is sent.
 
 ## Profiles
 
@@ -164,18 +177,39 @@ it, and the next change in storage starts it again.
 ## The editor
 
 One module serves both the popup and the full tab: the list of profiles on the left, the
-selected one on the right, with "Applies to" before the headers. The body class decides whether
-the file buttons and the form that changes the passphrase are shown. It builds its interface with
-`h()` from `lib/dom.js`; the HTML files contain only an empty container and a module script tag.
-While the profiles are locked it shows the forms of `ui/gate.js` instead.
+selected one on the right, with "Applies to" before the headers. The tab has two more views,
+"Backup and passphrase" (import, export, changing the passphrase) and "About"
+(`ui/about.js`), which can be read while the profiles are locked. The popup has the profiles
+only, keeps one size while its two panes scroll, and leaves out what moves, copies or deletes a
+profile. The interface is built with `h()` from `lib/dom.js`; the HTML files contain the bar with
+the name and mark, empty containers and a module script tag. While the profiles are locked the
+page shows the forms of `ui/gate.js` instead.
+
+The sentences the editor says are in `ui/words.js`, so that one term is used for one thing:
+profiles and rows are on or off, everything together is active or paused. The parts of the page
+that report a state (the count at the top, the line under the profile's name, the answer of
+"Test an address") are made once and kept while the rest is redrawn, and their text is touched
+only when it changes, because a screen reader reads each change aloud. A problem with a row is
+written under it, tied to its boxes (`aria-describedby`, `aria-invalid`) and announced once.
+
+Removing a row or deleting a profile happens at once and can be undone for a few seconds; what
+was removed is kept by the page for that time, in memory. `clashes()` in `lib/rules.js` finds
+the rows that another profile, also on, changes too, and the editor says under each which of the
+two wins. It cannot know whether the two profiles' sites overlap, so it says "where both apply",
+and the count at the top counts both changes.
 
 `lib/match.js` answers "would this profile apply to this address?" in the page, following the
-matching rules the browser documents for each kind of row. It is used for "Try an address" and
+matching rules the browser documents for each kind of row. It is used for "Test an address" and
 for the mark on the profiles that concern the tab under the popup. It decides nothing: the
 browser applies the rules, and the tests compare the two on a list of sites and requests.
 
 The popup asks which tab it was opened over (`tabs.query`, the one `tabs` call in the code) to
-offer that tab's site and to place those marks. The address stays in the page.
+offer that tab's site, to place those marks and to say how many profiles change headers there.
+The address stays in the page.
+
+Links are the one thing in the interface that leaves the extension. `link()` in `lib/dom.js`
+makes them, each to one of the addresses in `lib/links.js`; see "Your header values are sent to
+someone" in [THREAT-MODEL.md](THREAT-MODEL.md).
 
 Every edit is saved after a short delay, and immediately when the page is hidden, because a
 popup can close at any moment. When the state changes in another window the editor redraws,

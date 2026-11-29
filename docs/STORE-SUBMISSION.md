@@ -16,7 +16,9 @@ All of these are met. The ones marked "audit" or "tests" are enforced by CI.
 - **A 128x128 PNG icon in the package.** Present, with transparent padding around the artwork as
   the image guidelines recommend.
 - **No remotely hosted code.** Every script is in the package and loaded as a local module, and
-  the extension cannot reach the network at all. Audit and tests.
+  the extension's pages and worker can connect to nothing: the content security policy allows no
+  connections. The links in "About" lead to the project's own pages and are followed only when
+  clicked. Audit and tests.
 - **Readable code.** Nothing is minified, bundled or obfuscated. Audit.
 - **The narrowest permissions that work.** `declarativeNetRequestWithHostAccess` rather than
   `declarativeNetRequest`: it gives no power over sites the extension has no access to and adds
@@ -74,14 +76,16 @@ names in either.
 
 **Notes for reviewers.** On first use the extension asks for a passphrase: any 8 characters
 will do, and it is asked for again after each browser start. A new profile is sent nowhere until
-it has a site, so: open any page, click the toolbar button, press the button that adds that
-page's site (it reads "Add" and the site's name), and enter a request header `X-Test: 1`. Reload
-the page and look at the request in the developer tools' network panel; switch "Enabled" off to
-undo.
+it has a site, so: open any page, click the toolbar button, press the button that reads "Add
+this tab's site" with the site's name, and enter a request header `X-Test: 1`. Reload the page
+and look at the request in the developer tools' network panel; switch "Active" off to undo. In
+the full tab, "About" lists what the extension can and cannot do; its links go to the project's
+pages and nothing is fetched from them.
 
 **Images** (not in this repository yet). Chrome: at least one screenshot of 1280x800 or 640x400.
 Edge: a square logo (300x300 recommended) and screenshots of 1280x800 or 640x480.
-`python3 tests/run.py --screenshots DIR` saves 1280x800 screenshots of the real editor.
+`python3 tests/run.py --screenshots DIR` saves 1280x800 screenshots of the real editor, of
+"About" and of the passphrase screens.
 
 ## Decisions already made
 

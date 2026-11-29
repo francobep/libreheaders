@@ -21,6 +21,7 @@ import base64
 import itertools
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -48,6 +49,8 @@ PRIVATE = {
 }
 HEADER_MARK = PRIVATE["header value"]
 MARKED = PRIVATE["header name"].lower()
+# A passphrase typed with "Show" on, which makes its box an ordinary text box for a while.
+SHOWN = "shown-passphrase-mark-3b9f1c"
 
 REQUESTS = "[data-section=requestHeaders]"
 RESPONSES = "[data-section=responseHeaders]"
@@ -88,7 +91,8 @@ def set_file_input(page: Page, selector: str, path: str) -> None:
 def wait_for_file(folder: str, timeout: float = 8) -> Path:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        done = [p for p in Path(folder).iterdir() if not p.name.endswith(".crdownload")]
+        # The browser writes to a hidden file first, then to "name.crdownload", then renames it.
+        done = [p for p in Path(folder).iterdir() if not p.name.startswith(".") and p.suffix != ".crdownload"]
         if done:
             return done[0]
         time.sleep(0.1)
@@ -223,6 +227,17 @@ class Env:
         self.editor.click("#lock")
         self.editor.wait("!!document.querySelector('#unlock')")
 
+    def view(self, name: str, page: Page | None = None) -> None:
+        """Shows one of the views of the full tab: main (the profiles), settings or about."""
+        page = page or self.editor
+        marks = {"main": "#profiles, form.passphrase", "settings": "#show-change", "about": ".about"}
+        page.click(f"#view-{name}")
+        page.wait(f"!!document.querySelector({json.dumps(marks[name])})")
+
+    def toast(self) -> str:
+        """What the message at the bottom of the editor says; '' when there is none."""
+        return self.editor.eval("toast.querySelector('span')?.textContent ?? ''")
+
     def echo(self, page: Page, query: str = "") -> dict:
         """What the server received (request) and what the page was given (response)."""
         return page.eval(
@@ -278,8 +293,50 @@ def first_use(t: Env) -> None:
     t.submit(editor, "setup", {"new-passphrase": PASSPHRASE, "repeat-passphrase": PASSPHRASE + "x"})
     refusal = eventually(lambda: t.refusal(editor, "setup"), lambda text: "different" in text)
     expect("a passphrase typed two different ways is refused", refusal, "The two passphrases are different.")
-    expect("...and neither attempt stored anything", [t.disk(), t.memory()], [{}, {}])
+    long = "long " * 201
+    t.submit(editor, "setup", {"new-passphrase": long, "repeat-passphrase": long})
+    refusal = eventually(lambda: t.refusal(editor, "setup"), lambda text: "long" in text)
+    wanted = "That is too long: use at most 1000 characters."
+    expect("a passphrase over 1000 characters is refused, not cut short", refusal, wanted)
+    kept = editor.eval("document.querySelector('#new-passphrase').value.length")
+    expect("...and what was typed is still all there", kept, len(long))
+    expect("...and none of the attempts stored anything", [t.disk(), t.memory()], [{}, {}])
 
+    for field in ("new-passphrase", "repeat-passphrase"):
+        editor.type(f"#{field}", PASSPHRASE)
+    said = editor.eval("document.querySelector('#setup .live-line').textContent")
+    expect("a line under the boxes follows what is typed", said, f"{len(PASSPHRASE)} characters · both match")
+    editor.click("#setup .field .show")
+    box = "(box => [box.type, box.value, box.autocomplete])(document.querySelector('#new-passphrase'))"
+    wanted = ["text", PASSPHRASE, "off"]
+    expect('"Show" shows the passphrase, in a box the browser is told not to remember', editor.eval(box), wanted)
+
+    t.view("about")
+    manifest = json.loads((ROOT / "extension" / "manifest.json").read_text())
+    version = editor.eval("document.querySelector('#version').textContent")
+    expect('before any passphrase, "About" says which version this is', version, f"Version {manifest['version']}")
+    links = editor.eval("[...document.querySelectorAll('a')].map(a => [a.href, a.target, a.rel])")
+    # Compared with the list the audit holds, not with the extension's own.
+    policy = (ROOT / "tools" / "audit.py").read_text()
+    allowed = re.findall(r'"(https://[^"]+)",', policy.split('"links": [', 1)[1].split("]", 1)[0])
+    odd = [link for link in links if link[0] not in allowed or link[1:] != ["_blank", "noopener noreferrer"]]
+    check(
+        "every link in the pages opens in a new tab, tells the site nothing, and is on the audit's list",
+        len(links) >= 12 and len(allowed) == 11 and not odd,
+        odd or links,
+    )
+    told = editor.eval("[...document.querySelectorAll('a .unseen')].map(e => e.textContent.trim())")
+    expect("...and a screen reader is told that each one opens a new tab", set(told), {"(opens in a new tab)"})
+    groups = editor.eval("['does', 'cannot', 'never'].map(id => document.querySelectorAll(`#${id} li`).length)")
+    expect("About tells apart what it does, what the browser forbids and what only its code forbids", groups, [3, 4, 3])
+    never = editor.eval("document.querySelector('#never').textContent")
+    check("...links included", "The only way out is a link you click" in never, never)
+    t.shot(editor, "about.png")
+    t.view("main")
+    again = editor.eval("(box => [box.type, box.value])(document.querySelector('#new-passphrase'))")
+    expect("coming back to the form, nothing typed before is left in it", again, ["password", ""])
+
+    editor.click("#setup .field .show")
     t.submit(editor, "setup", {"new-passphrase": PASSPHRASE, "repeat-passphrase": PASSPHRASE})
     editor.wait(EDITOR_IS_OPEN)
     vault = editor.wait("chrome.storage.local.get('vault').then(d => d.vault)")
@@ -342,8 +399,17 @@ def where_it_applies(t: Env) -> None:
     editor.type(f"{second} .value", "(unclosed")
     problem = editor.wait(f"document.querySelector('{second} .problem').textContent")
     expect("a regular expression is checked while it is typed", problem, "This is not a valid RE2 regular expression.")
-    flagged = editor.wait("document.querySelector('.profile-item.flagged') && true")
-    check("...and the list points at the profile that needs a look", flagged)
+    flag = "(item => item && item.querySelector('.flag').textContent)(profiles.querySelector('.flagged'))"
+    flagged = editor.wait(flag)
+    expect("...and the list says how many problems the profile has", flagged, "1 problem")
+    described = editor.eval(
+        "(box => [box.getAttribute('aria-invalid'), document.getElementById("
+        f"box.getAttribute('aria-describedby').split(' ')[0]).textContent])(document.querySelector('{second} .value'))"
+    )
+    wanted = ["true", "This is not a valid RE2 regular expression."]
+    expect("...and the box is marked invalid and tied to the line that says why", described, wanted)
+    hint = editor.eval("document.querySelector('#kind-hint').textContent")
+    check("the line under the rows is about the kind of the row in use", hint.startswith("Regex: "), hint)
     regex = r"^http://two\.test:\d+/echo\?.*only="
     editor.type(f"{second} .value", regex)
     seen = t.until(two, has("x-first"), "&only=1")["request"]
@@ -355,7 +421,7 @@ def where_it_applies(t: Env) -> None:
 
     editor.type("#try-url", f"http://two.test:{t.web}/echo?only=1")
     wanted = f'Yes: the regex "{regex}" matches.'
-    expect('"Try an address" names the site that matches', t.shown(editor, result, wanted), wanted)
+    expect('"Test an address" names the site that matches', t.shown(editor, result, wanted), wanted)
     check("...and marks its row", editor.eval(f"document.querySelector('{second}').classList.contains('matched')"))
     editor.type("#try-url", "sub.one.test/anything")
     wanted = 'Yes: the domain "one.test" matches.'
@@ -536,7 +602,7 @@ def narrowing(t: Env) -> None:
     )
     editor.type("#try-url", "sub.one.test/page")
     wanted = 'No: "sub.one.test" is left out.'
-    expect('"Try an address" says which row leaves an address out', t.shown(editor, result, wanted), wanted)
+    expect('"Test an address" says which row leaves an address out', t.shown(editor, result, wanted), wanted)
 
     limited = profile("main", "Main", SIMPLE, filters=[flt("domain", "two.test"), flt("from", "one.test")])
     t.settle([limited], "main")
@@ -544,7 +610,7 @@ def narrowing(t: Env) -> None:
     asked = one.eval(f"fetch('{target}?n={next(counter)}', {{cache: 'no-store'}}).then(r => r.json())")
     own = t.echo(two)["request"]
     check(
-        '"From pages of": a request a page of that site makes is changed, the same request from another page is not',
+        '"Only from pages of": a request a page of that site makes is changed, the same from another page is not',
         asked.get("x-test") == "hello" and "x-test" not in own,
         [asked, own],
     )
@@ -571,7 +637,7 @@ def narrowing(t: Env) -> None:
         "x-test" not in t.echo(one)["request"] and "x-test" not in t.echo(two)["request"],
     )
     status = "document.querySelector('#profile-status').textContent"
-    wanted = "Not applied anywhere: fix the rows marked in red first."
+    wanted = "Not applied anywhere: fix the problem shown under a row first."
     expect("...and the editor says why", t.shown(editor, status, wanted), wanted)
     concerns = editor.eval(
         f"""import('/lib/match.js').then(m => ['one.test', 'app.one.test', 'two.test'].map(
@@ -634,9 +700,23 @@ def editor_page(t: Env) -> None:
     )
     summary = "document.querySelector('#summary').textContent"
     expect("...and says so at the top", editor.eval(summary), "Paused")
+    switch = "(box => [box.checked, box.closest('label').textContent])(document.querySelector('#enabled'))"
+    expect("...next to the switch, which keeps its name and is off", editor.eval(switch), [False, "Active"])
     editor.type("#enabled", True)
-    wanted = "4 changes from 2 profiles"
+    wanted = "Changing 4 headers · 2 profiles on"
     expect("the top of the page counts what is live", t.shown(editor, summary, wanted), wanted)
+    expect("...and the switch is on again", editor.eval(switch), [True, "Active"])
+    refused = {"ok": False, "error": "too many rules", "rules": 0, "saveError": ""}
+    editor.eval(f"chrome.storage.session.set({{applyStatus: {{...{json.dumps(refused)}, at: Date.now()}}}})")
+    nothing = "No headers are being changed"
+    said = t.shown(editor, summary, nothing)
+    expect("when the browser refuses the rules, the top of the page counts none of them as live", said, nothing)
+    editor.type("#enabled", False)
+    editor.type("#enabled", True)
+    t.shown(editor, summary, wanted)
+    note = f"document.querySelector('{requests} .row .note').textContent"
+    wanted = 'Also set by "Upper", which is higher in the list and wins where both apply.'
+    expect("a header that a higher profile sets too says which one wins", t.shown(editor, note, wanted), wanted)
     listed = editor.eval(
         "[...document.querySelectorAll('.profile-item')].map(item => [item.querySelector('.name').textContent,"
         " item.querySelector('.where .first').textContent, item.querySelector('.switch').checked])"
@@ -667,24 +747,117 @@ def editor_page(t: Env) -> None:
         and t.until(two, has("x-from-ui"))["request"].get("x-from-ui") == "typed",
     )
     status = "document.querySelector('#profile-status').textContent"
-    wanted = "On: 3 header changes on 1 site rule."
+    wanted = "On: changes 3 headers on 1 site."
     expect("a line under the name says what the profile is doing", t.shown(editor, status, wanted), wanted)
+    wanted = "Saved, encrypted"
+    expect("...and one at the bottom that it is saved", t.shown(editor, "saved.textContent", wanted), wanted)
 
     # A credential that goes to every site: the editor says so.
     editor.type(f"{requests} .row .name", "Authorization")
     check("a credential limited to sites raises no warning", editor.eval("!document.querySelector('#secret-warning')"))
+    hidden = f"getComputedStyle(document.querySelector('{requests} .row .value')).webkitTextSecurity"
+    editor.eval("document.activeElement.blur()")
+    expect("the value of a header that looks like a credential shows as dots", editor.eval(hidden), "disc")
+    t.browser.send("Page.bringToFront", session=editor.session)  # only the tab in front has the focus
+    editor.eval(f"document.querySelector('{requests} .row .value').focus()")
+    expect("...until its box is used", editor.eval(hidden), "none")
     editor.click("#scope-all")
     text = editor.wait("(e => e && !e.hidden && e.textContent)(document.querySelector('#secret-warning'))")
     pointed_out = text.startswith('"Authorization" is sent to every site')
     check("a credential sent to every site is pointed out", pointed_out, text)
     editor.click("#scope-sites")
     editor.type(f"{requests} .row .name", "X-From-UI")
+    editor.eval("document.activeElement.blur()")
+    expect("a header that does not look like one is shown", editor.eval(hidden), "none")
+
+    # Removing a row takes one click; "Undo" puts it back.
+    editor.click(f"{requests} .row .remove")
+    state = editor.wait(f"{stored}.then(s => s.profiles[1].requestHeaders.length === 1 && s)")
+    names = [row["name"] for row in state["profiles"][1]["requestHeaders"]]
+    expect("a row is removed at once", [names, t.toast()], [["X-B"], 'Header "X-From-UI" removed.'])
+    focus = editor.eval("document.activeElement.textContent")
+    expect('...the keyboard moves to "Add", not to the next row\'s "Remove"', focus, "Add header")
+    twice = "new MouseEvent('click', {bubbles: true, detail: 2})"
+    editor.eval(f"document.querySelector('{requests} .row .remove').dispatchEvent({twice})")
+    held = "new KeyboardEvent('keydown', {key: 'Enter', repeat: true, bubbles: true, cancelable: true})"
+    stopped = editor.eval(f"!document.querySelector('{requests} .row .remove').dispatchEvent({held})")
+    still = editor.eval(f"document.querySelectorAll('{requests} .row').length")
+    check("the second half of a double click removes nothing more, nor does a key held down", still == 1 and stopped)
+    editor.eval("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true}))")
+    state = editor.wait(f"{stored}.then(s => s.profiles[1].requestHeaders.length === 2 && s)")
+    row = state["profiles"][1]["requestHeaders"][0]
+    back = [row["name"], row["value"], t.toast()]
+    expect('...and "Undo", here with Ctrl+Z, puts it back where it was', back, ["X-From-UI", "typed", ""])
+
+    # Several removals in a row are taken back together.
+    editor.click(f"{requests} .row .remove")
+    editor.click(f"{requests} .row .remove")
+    editor.wait(f"{stored}.then(s => s.profiles[1].requestHeaders.length === 0)")
+    expect("two rows removed one after the other are offered back as one", t.toast(), "2 things removed.")
+    editor.click("#undo")
+    state = editor.wait(f"{stored}.then(s => s.profiles[1].requestHeaders.length === 2 && s)")
+    names = [row["name"] for row in state["profiles"][1]["requestHeaders"]]
+    expect("...and come back in their places", names, ["X-From-UI", "X-B"])
+    last = state["profiles"][1]["requestHeaders"][1]
+    editor.click(f"{requests} .row:last-child .remove")
+    editor.type("#profile-name", editor.eval("document.querySelector('#profile-name').value"))
+    expect("an edit made after a removal ends the offer to undo it", t.toast(), "")
+    editor.click(f"{requests} .add")
+    editor.type(f"{requests} .row:last-child .name", last["name"])
+    editor.type(f"{requests} .row:last-child .value", last["value"])
+    editor.wait(f"{stored}.then(s => s.profiles[1].requestHeaders.length === 2)")
+
+    # What the editor says about two profiles, or about an address, counts only what the browser was given.
+    said = editor.eval(
+        """(async () => {
+          const { clashes } = await import('/lib/rules.js');
+          const { profileApplies } = await import('/lib/match.js');
+          const { normalizeState } = await import('/lib/model.js');
+          const header = (id, name) => ({ id, enabled: true, op: 'set', name, value: '1' });
+          const site = (id, kind, value) => ({ id, enabled: true, kind, value });
+          const profile = (id, scope, filters, row) => (
+            { id, name: id, enabled: true, scope, filters, requestHeaders: [row], responseHeaders: [] });
+          const state = normalizeState({ profiles: [
+            profile('up', 'all', [], header('u1', 'X-Same')),
+            profile('low', 'all', [], header('l1', 'X-Same')),
+            profile('bare', 'sites', [], header('b1', 'X-Same')),
+            profile('one', 'sites', [site('f1', 'domain', 'one.test')], header('o1', 'X-Far')),
+            profile('two', 'sites', [site('f2', 'regex', 'two\\.test')], header('t1', 'X-Far')),
+            profile('three', 'sites', [site('f3', 'domain', 'three.test')], header('h1', 'X-Far')),
+          ]});
+          const [, low, bare, one, two, three] = state.profiles;
+          const outcomes = state.profiles.map((p) => ({ id: p.id, places: p.id === 'bare' ? 0 : 1 }));
+          const rows = (who, broken = [], among = state) =>
+            [...clashes(among, who, outcomes, new Set(broken)).keys()];
+          const url = new URL('http://two.test/');
+          return {
+            both: rows(low), upperLeftOut: rows(low, ['u1']), noSite: rows(bare),
+            apart: rows(three, [], { ...state, profiles: [one, three] }), mayMeet: rows(two),
+            covered: profileApplies(two, url).why, rowLeftOut: profileApplies(two, url, new Set(['f2'])).why,
+          };
+        })()"""
+    )
+    wanted = {
+        "both": ["l1"],
+        "upperLeftOut": [],
+        "noSite": [],
+        "apart": [],
+        "mayMeet": ["t1"],
+        "covered": "site",
+        "rowLeftOut": "broken",
+    }
+    expect("clash lines and address tests leave out rows and profiles that are not applied", said, wanted)
 
     # The list: switching off, choosing, copying, ordering, deleting, adding.
     editor.type(".profile-item[data-id=a] .switch", False)
     check("a profile is switched off from the list", "x-a" not in t.until(one, lacks("x-a"))["request"])
     editor.click(".profile-item[data-id=a] .profile-pick")
     state = editor.wait(f"{stored}.then(s => s.selectedId === 'a' && s)")
+    editor.type("#try-url", "one.test")
+    wanted = "This profile is for every site, but it is off, so nothing is changed."
+    said = t.shown(editor, "document.querySelector('#try-result').textContent", wanted)
+    expect('"Test an address" does not say yes for a profile that is off', said, wanted)
+    editor.type("#try-url", "")
     check(
         "choosing a profile shows it and switches nothing on or off",
         editor.eval("document.querySelector('#profile-name').value") == "Upper"
@@ -711,11 +884,19 @@ def editor_page(t: Env) -> None:
     order = [p["name"] for p in state["profiles"]]
     expect("a profile moves up the list", order, ["Upper", "Renamed copy", "Renamed", "Off"])
     editor.click("#delete-profile")
-    label = editor.eval("document.querySelector('#delete-profile').textContent")
-    expect("deleting needs a second click", label, "Click again to delete")
-    editor.click("#delete-profile")
     state = editor.wait(f"{stored}.then(s => s.profiles.length === 3 && s)")
-    expect("deleting a profile selects its neighbour", state["selectedId"], "a")
+    expect("deleting a profile takes one click and selects its neighbour", state["selectedId"], "a")
+    expect('...and says so, with "Undo" on offer', t.toast(), 'Profile "Renamed copy" deleted.')
+    editor.click("#undo")
+    state = editor.wait(f"{stored}.then(s => s.profiles.length === 4 && s)")
+    order = [p["name"] for p in state["profiles"]]
+    check(
+        '"Undo" puts the profile back where it was, selected',
+        order == ["Upper", "Renamed copy", "Renamed", "Off"] and state["selectedId"] == copy["id"],
+        state,
+    )
+    editor.click("#delete-profile")
+    editor.wait(f"{stored}.then(s => s.profiles.length === 3)")
     editor.click("#new-profile")
     state = editor.wait(f"{stored}.then(s => s.profiles.length === 4 && s)")
     fresh = state["profiles"][3]
@@ -727,7 +908,6 @@ def editor_page(t: Env) -> None:
         state,
     )
     editor.click("#delete-profile")
-    editor.click("#delete-profile")
     editor.wait(f"{stored}.then(s => s.profiles.length === 3)")
     t.shot(editor, "editor-after.png")
 
@@ -735,6 +915,8 @@ def editor_page(t: Env) -> None:
 def import_export(t: Env) -> None:
     editor = t.editor
     stored = "chrome.storage.session.get('state').then(d => d.state)"
+    t.view("settings")
+    t.shot(editor, "settings.png")
     editor.click("#export-all")
     exported = wait_for_file(t.downloads)
     data = json.loads(exported.read_text())
@@ -758,10 +940,17 @@ def import_export(t: Env) -> None:
     )
 
     message = "document.querySelector('#message').textContent"
+    renamed = Path(t.downloads) / "profiles.txt"
+    renamed.write_text(exported.read_text())
+    set_file_input(editor, "#import-file", str(renamed))
+    text = editor.wait(f"(t => t.startsWith('Nothing') && t)({message})")
+    wanted = "Nothing was imported: choose a file whose name ends in .json."
+    expect("a file whose name does not end in .json is refused", text, wanted)
+
     junk = Path(t.downloads) / "junk.json"
     junk.write_text("{not json")
     set_file_input(editor, "#import-file", str(junk))
-    text = editor.wait(f"(t => t.startsWith('Nothing') && t)({message})")
+    text = editor.wait(f"(t => t.includes('export') && t)({message})")
     check("a broken file is rejected with a message", "not a LibreHeaders export" in text, text)
 
     huge = Path(t.downloads) / "huge.json"
@@ -770,17 +959,19 @@ def import_export(t: Env) -> None:
     text = editor.wait(f"(t => t.includes('too large') && t)({message})")
     check("an oversized file is refused before it is read", "too large" in text, text)
     expect("rejected files add nothing", len(t.stored_state()["profiles"]), 6)
+    t.view("main")
 
 
 def popup(t: Env) -> None:
     """The toolbar popup: the same editor, and what it does with the tab it is opened over."""
     page = t.browser.open(f"chrome-extension://{t.ext}/ui/popup.html", width=780, height=600)
     page.wait(EDITOR_IS_OPEN)
+    absent = ["#view-settings", "#import", "#show-change", "#duplicate-profile", "#move-up", "#delete-profile"]
     check(
-        "the popup is the same editor, without the file buttons and the passphrase form",
+        "the popup is the same editor, without the other views and without what moves or deletes a profile",
         page.eval(
             "!!document.querySelector('#open-tab') && !!document.querySelector('#lock')"
-            " && !document.querySelector('#import') && !document.querySelector('#change-passphrase')"
+            f" && !document.querySelector({json.dumps(', '.join(absent))})"
         ),
     )
     check(
@@ -788,6 +979,7 @@ def popup(t: Env) -> None:
         page.eval(
             "(offer => !offer || offer.hidden)(document.querySelector('#add-tab-site'))"
             " && [...document.querySelectorAll('.profile-item .here')].every(mark => mark.hidden)"
+            " && document.querySelector('#this-tab').hidden && !document.querySelector('#new-for-tab')"
         ),
     )
     page.close()
@@ -800,7 +992,10 @@ def popup(t: Env) -> None:
     real = t.browser.attach(f"{t.ext}/ui/popup.html")
     real.wait(EDITOR_IS_OPEN)
     offer = real.wait("(b => !b.hidden && b.textContent)(document.querySelector('#add-tab-site'))")
-    expect("over a web page, the popup offers to add that tab's site", offer, "Add sub.one.test")
+    expect("over a web page, the popup offers to add that tab's site", offer, "Add this tab's site (sub.one.test)")
+    wanted = "This tab: sub.one.test · 3 profiles change headers here"
+    said = t.shown(real, "document.querySelector('#this-tab').textContent", wanted)
+    expect("...says at the top how many profiles change headers there", said, wanted)
     marked = real.eval(
         "[...document.querySelectorAll('.profile-item')].filter(item => !item.querySelector('.here').hidden)"
         ".map(item => item.querySelector('.name').textContent)"
@@ -815,7 +1010,21 @@ def popup(t: Env) -> None:
     sites = [row["value"] for row in t.stored_state()["profiles"][0]["filters"]]
     expect("...as a site row like any other", sites, ["two.test", "sub.one.test"])
     check("...after which there is nothing left to offer", real.eval("document.querySelector('#add-tab-site').hidden"))
+    expect("...and the keyboard is in the new row", real.eval("document.activeElement.value"), "sub.one.test")
+    real.click("#new-for-tab")
+    made = real.wait("chrome.storage.session.get('state').then(d => d.state.profiles.length === 5 && d.state)")
+    last = made["profiles"][-1]
+    sites = [row["value"] for row in last["filters"]]
+    got = [last["name"], last["scope"], sites, made["selectedId"] == last["id"]]
+    wanted = ["sub.one.test", "sites", ["sub.one.test"], True]
+    expect("a new profile can be started for that site in one click", got, wanted)
+    real.click("#about-link")
+    opened = eventually(lambda: t.editor.eval("!!document.querySelector('.about')"), bool)
+    check('"About" in the popup opens that view in the tab', opened)
+    left = eventually(lambda: "intent" in t.memory(), lambda there: not there)
+    check("...and the note that asked for it is gone from memory", not left, t.memory().keys())
     real.close()
+    t.view("main")
 
 
 def at_rest(t: Env) -> None:
@@ -839,6 +1048,17 @@ def at_rest(t: Env) -> None:
     wanted = [HEADER_MARK, PRIVATE["response header value"]]
     expect("a profile whose header values are worth protecting is in use", [sent, shown], wanted)
 
+    # A second editor, left on the form that changes the passphrase with "Show" on:
+    # for as long as it is shown, that box is a text box like the ones above.
+    other = t.browser.open(f"chrome-extension://{t.ext}/ui/options.html", width=1000, height=700)
+    other.wait(EDITOR_IS_OPEN)
+    t.view("settings", other)
+    other.click("#show-change")
+    other.click("#change-passphrase .field:nth-child(2) .show")
+    other.type("#new-passphrase", SHOWN)
+    box = other.eval("(box => [box.type, box.value])(document.querySelector('#new-passphrase'))")
+    expect('(a passphrase is typed with "Show" on, and left there)', box, ["text", SHOWN])
+
     folder = t.browser.profile
     found = t.typed_text_on_disk()
     check("control: text typed into an ordinary page reaches the disk, so the search would see a leak", found)
@@ -846,6 +1066,7 @@ def at_rest(t: Env) -> None:
     found = eventually(lambda: files_containing(folder, salt), bool, timeout=30)
     check("control: the search finds what the extension does store, the vault", found)
     expect("no part of the profile can be read in any file of the browser profile", readable(folder), {})
+    expect('...nor the passphrase that is on the screen with "Show" on', files_containing(folder, SHOWN), [])
     expect("the vault is still the only thing the extension has on disk", sorted(t.disk()), ["vault"])
     kept = editor.eval("chrome.declarativeNetRequest.getDynamicRules().then(rules => rules.length)")
     expect("no rule is in the rule store that the browser keeps on disk", kept, 0)
@@ -858,7 +1079,7 @@ def at_rest(t: Env) -> None:
     vault = t.disk()["vault"]
 
     t.stop()
-    expect("...nor once the browser is closed", readable(folder), {})
+    expect("...nor once the browser is closed", [readable(folder), files_containing(folder, SHOWN)], [{}, []])
     check("...while the vault is there", files_containing(folder, salt))
     t.start(folder)
     editor, one = t.editor, t.one
@@ -879,6 +1100,8 @@ def at_rest(t: Env) -> None:
     t.unlock(editor, PASSPHRASE)
     seen = t.until(one, has(MARKED))["request"]
     expect("the right passphrase brings the profiles and their headers back", seen.get(MARKED), HEADER_MARK)
+    focus = editor.eval("document.activeElement.className")
+    expect("...and puts the keyboard on the selected profile", focus, "profile-pick")
     editor.wait("chrome.storage.session.get('applyStatus').then(d => !!d.applyStatus)")
     expect("unlocking does not rewrite the vault", t.disk()["vault"], vault)
 
@@ -897,8 +1120,8 @@ def locking(t: Env) -> None:
     popup = t.browser.open(f"chrome-extension://{t.ext}/ui/popup.html", width=660, height=560)
     popup.wait("!!document.querySelector('#unlock')")
     check(
-        "the locked popup asks for the passphrase and offers no way to erase anything",
-        popup.eval("!!document.querySelector('#open-tab') && !document.querySelector('#erase')"),
+        "the locked popup asks for the passphrase, and erasing is behind a typed word there too",
+        popup.eval("!!document.querySelector('#forgot-link') && document.querySelector('#erase').disabled"),
     )
     t.shot(popup, "popup-locked.png")
     t.unlock(popup, PASSPHRASE)
@@ -907,6 +1130,8 @@ def locking(t: Env) -> None:
     expect("unlocking in the popup unlocks the tab; the edit made just before locking is there", kept, "last-moment")
 
     salt = t.disk()["vault"]["salt"]
+    t.view("settings")
+    editor.click("#show-change")
     new = {"new-passphrase": NEW_PASSPHRASE, "repeat-passphrase": NEW_PASSPHRASE}
     t.submit(editor, "change-passphrase", {"current-passphrase": "not the passphrase", **new})
     refusal = t.refusal(editor, "change-passphrase")
@@ -914,6 +1139,7 @@ def locking(t: Env) -> None:
     t.submit(editor, "change-passphrase", {"current-passphrase": PASSPHRASE, **new})
     done = editor.wait("document.querySelector('#passphrase-message').textContent")
     expect("the passphrase can be changed", done, "Passphrase changed.")
+    check("...after which the form is put away", editor.eval("!document.querySelector('#change-passphrase')"))
     check("...which seals the vault again, under a new salt", t.disk()["vault"]["salt"] != salt, salt)
     t.lock()
     t.submit(editor, "unlock", {"passphrase": PASSPHRASE})
@@ -923,17 +1149,25 @@ def locking(t: Env) -> None:
     expect("the new one does", editor.eval(value), "last-moment")
 
     t.lock()
-    editor.click("#erase")
-    label = editor.eval("document.querySelector('#erase').textContent")
-    expect("erasing needs a second click", label, "Click again to erase every profile")
+    editor.click("#forgot-link")
+    editor.type("#erase-word", "eras")
+    # The button is off. A click made by a script gets past that, so the button's own check is tried too.
+    editor.eval("(b => { b.disabled = false; b.click(); b.disabled = true; })(document.querySelector('#erase'))")
+    kept = eventually(lambda: sorted(t.disk()), lambda keys: keys != ["vault"], timeout=1)
+    off = editor.eval("document.querySelector('#erase').disabled")
+    expect("erasing does nothing until the word ERASE is typed", [kept, off], [["vault"], True])
+    editor.type("#erase-word", "erase")
+    check("...in capitals or not", not editor.eval("document.querySelector('#erase').disabled"))
     editor.click("#erase")
     editor.wait("!!document.querySelector('#setup')")
     expect("a forgotten passphrase leaves one way out: erasing everything", [t.disk(), t.memory()], [{}, {}])
+    said = editor.eval("document.querySelector('#erased').textContent")
+    expect("...and the first-use form says what happened", said, "All profiles were erased. Choose a new passphrase.")
     t.submit(editor, "setup", {"new-passphrase": PASSPHRASE, "repeat-passphrase": PASSPHRASE})
     editor.wait(EDITOR_IS_OPEN)
 
     t.typed_text_on_disk()
-    typed = {text: files_containing(t.browser.profile, text) for text in (PASSPHRASE, NEW_PASSPHRASE)}
+    typed = {text: files_containing(t.browser.profile, text) for text in (PASSPHRASE, NEW_PASSPHRASE, SHOWN)}
     expect("no passphrase that was typed is in any file", [files for files in typed.values() if files], [])
 
 
@@ -978,13 +1212,13 @@ def hardening(t: Env) -> None:
           const again = await v.seal(key, 'profiles');
           const altered = {...vault, data: (vault.data[0] === 'A' ? 'B' : 'A') + vault.data.slice(1)};
           return {
-            opens: await v.open(key, vault),
+            opens: await v.unseal(key, vault),
             sameKey: (await v.deriveKey('one passphrase', key)).key === key.key,
             otherKey: (await v.deriveKey('One passphrase', key)).key === key.key,
             saltReused: key.salt === other.salt || key.key === other.key,
             nonceReused: vault.iv === again.iv || vault.data === again.data,
-            wrongKey: await v.open(other, vault),
-            altered: await v.open(key, altered),
+            wrongKey: await v.unseal(other, vault),
+            altered: await v.unseal(key, altered),
             weak: v.normalizeVault({...vault, iterations: 1000}),
             malformed: [v.normalizeVault({...vault, salt: 'AAAA'}), v.normalizeVault({...vault, version: 2})],
             intact: v.normalizeVault(vault) !== null,
@@ -1023,7 +1257,7 @@ def hardening(t: Env) -> None:
         "untrusted profiles are normalised: reserved ids replaced, wrong types and values dropped",
         cleaned[0]["id"] != "__proto__"
         and cleaned[0]["name"] == "Unnamed"
-        and cleaned[0]["color"] == "#0f9d8a"
+        and cleaned[0]["color"] == "#2f80ed"
         and len(cleaned[0]["requestHeaders"]) == 1
         and (row["op"], row["name"], row["value"]) == ("set", "", "")
         and row["id"] != "__proto__"
@@ -1049,6 +1283,25 @@ def hardening(t: Env) -> None:
         " catch (e) { return e.message; } })"
     )
     check("the DOM builder refuses properties that could carry markup", "not allowed" in refused, refused)
+
+    refused = editor.eval(
+        """import('/lib/dom.js').then(m => [
+          () => m.link('http://example.com/', 'x'), () => m.link('javascript:alert(1)', 'x'),
+          () => m.aria(document.body, 'onclick', 'x'), () => m.icon('nothing')].map(make => {
+            try { make(); return 'allowed'; } catch (e) { return 'refused'; } }))"""
+    )
+    wanted = ["refused"] * 4
+    expect("...links that are not https, attributes that are not aria-*, and drawings it lacks", refused, wanted)
+
+    sites = [flt("domain", "a.test"), flt("domain", "b.test"), flt("url", "/x")]
+    probe = json.dumps(profile("p", "P", SIMPLE, filters=sites))
+    counted = editor.eval(
+        f"""import('/lib/rules.js').then(m => m.compileRules(
+          {{version: 2, paused: false, selectedId: 'p', profiles: [{probe}]}},
+          async () => ({{isSupported: true}})).then(done => done.outcomes[0]))"""
+    )
+    counts = [counted["sites"], counted["places"]]
+    expect("two domains and a pattern count as three sites, in two rules", counts, [3, 2])
 
     blocked = editor.eval(
         "(() => { try { document.createElement('div').innerHTML = '<b>x</b>'; return 'allowed'; }"

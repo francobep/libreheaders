@@ -38,7 +38,7 @@ Known and documented, so not vulnerabilities on their own (see
 [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)): the stored profiles are only as hard to open as
 the passphrase is to guess; while unlocked they are readable in the browser's memory; exported
 files are not encrypted; a profile set to "Every site" sends its headers everywhere; a site
-limits which requests are changed, not which page causes them, unless a "From pages of" row
+limits which requests are changed, not which page causes them, unless an "Only from pages of" row
 says so.
 
 ## How the project protects itself
