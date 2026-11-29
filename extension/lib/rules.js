@@ -395,7 +395,13 @@ function plainDomains(profile) {
   if (profile.scope === 'all') return null;
   const rows = siteRows(profile);
   if (rows.some((row) => row.kind !== 'domain')) return null;
-  return rows.map((row) => normalizeDomain(row.value)).filter(Boolean);
+  /** @type {string[]} */
+  const domains = [];
+  for (const row of rows) {
+    const domain = normalizeDomain(row.value);
+    if (domain) domains.push(domain);
+  }
+  return domains;
 }
 
 /**
