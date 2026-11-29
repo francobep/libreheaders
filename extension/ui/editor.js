@@ -3,15 +3,17 @@
 //
 // The editor, used both as the toolbar popup and as the full-tab options
 // page: the profiles on the left, the selected one on the right. A profile
-// says where it applies first and which headers it changes second.
+// says where it applies first and which headers it changes second. The tab
+// has two more views: "Backup and passphrase", and "About" (see about.js).
 //
 // Every edit goes straight to session storage, which is memory only (a popup
 // can close at any moment); the service worker turns it into browser rules
 // and writes it to disk encrypted. While the profiles are locked the page
 // shows the passphrase prompt instead (see gate.js).
 
-import { $, errorText, h, readTextFile, saveFile } from '../lib/dom.js';
-import { concernsPage, parseAddress, profileApplies, siteOf } from '../lib/match.js';
+import { $, aria, errorText, flatten, h, icon, link, readTextFile, saveFile } from '../lib/dom.js';
+import { LINKS } from '../lib/links.js';
+import { concernsPage, parseAddress, siteOf } from '../lib/match.js';
 import {
   COLORS,
   FILTER_KINDS,
@@ -32,21 +34,42 @@ import {
   normalizeState,
   selectedProfile,
 } from '../lib/model.js';
-import { compileRules, normalizeDomain, siteRows, unfilteredSecrets } from '../lib/rules.js';
-import { loadView, lock, writeState } from '../lib/store.js';
-import { gate, passphraseSection } from './gate.js';
+import {
+  clashes,
+  compileRules,
+  looksLikeCredential,
+  normalizeDomain,
+  siteRows,
+} from '../lib/rules.js';
+import { askForAbout, loadView, lock, takeIntent, writeState } from '../lib/store.js';
+import { VERSION, aboutView } from './about.js';
+import { forgetErased, gate, passphraseCard } from './gate.js';
+import {
+  KIND_HINTS,
+  KIND_LABELS,
+  KIND_PLACEHOLDERS,
+  NAME_SUGGESTIONS,
+  OP_LABELS,
+  ROW_WORDS,
+  clashText,
+  plural,
+  secretWarning,
+  statusText,
+  tabLineText,
+  tryAddress,
+} from './words.js';
 
 /**
  * @typedef {import('../lib/model.js').FilterKind} FilterKind
  * @typedef {import('../lib/model.js').FilterRow} FilterRow
  * @typedef {import('../lib/model.js').HeaderRow} HeaderRow
  * @typedef {import('../lib/model.js').HeaderSection} HeaderSection
- * @typedef {import('../lib/model.js').Op} Op
  * @typedef {import('../lib/model.js').Profile} Profile
  * @typedef {import('../lib/model.js').Scope} Scope
  * @typedef {import('../lib/model.js').Section} Section
  * @typedef {import('../lib/rules.js').Outcome} Outcome
  * @typedef {{ ok: boolean, error: string, saveError: string }} ApplyStatus
+ * @typedef {'main' | 'settings' | 'about'} PageName
  */
 
 /**
@@ -57,76 +80,50 @@ import { gate, passphraseSection } from './gate.js';
  * @property {HTMLElement} name
  * @property {HTMLElement} dot
  * @property {HTMLElement} where
+ * @property {HTMLElement} flag
  * @property {HTMLElement} here
+ */
+
+/**
+ * The parts of a row that change while typing.
+ *
+ * @typedef {object} RowParts
+ * @property {HTMLElement} row
+ * @property {HTMLElement} problem  The line under it that explains a problem.
+ * @property {HTMLElement} note  The line under it about another profile.
+ * @property {HTMLInputElement[]} fields  Its text boxes.
+ * @property {string} label  What a screen reader calls it: "Request header 2".
  */
 
 const isPopup = document.body.classList.contains('popup');
 const app = $('#app');
+const tools = $('#tools');
+const foot = $('#foot');
+const toast = $('#toast');
+const live = $('#live');
 
-/** @type {Readonly<Record<Op, string>>} */
-const OP_LABELS = { set: 'Set', append: 'Append', remove: 'Remove' };
-/** @type {Readonly<Record<FilterKind, string>>} */
-const KIND_LABELS = {
-  domain: 'Domain',
-  url: 'URL pattern',
-  regex: 'Regex',
-  except: 'Except domain',
-  from: 'From pages of',
-};
-/** @type {Readonly<Record<FilterKind, string>>} */
-const KIND_PLACEHOLDERS = {
-  domain: 'example.com (subdomains included)',
-  url: '||api.example.com/v2/*',
-  regex: '^https://(api|auth)\\.example\\.com/',
-  except: 'static.example.com (left out, with its subdomains)',
-  from: 'app.example.com (only requests its pages make)',
-};
-/**
- * Suggestions for the header name boxes: the names people change most often.
- *
- * @type {Readonly<Record<HeaderSection, readonly string[]>>}
- */
-const NAME_SUGGESTIONS = {
-  requestHeaders: [
-    'Accept',
-    'Accept-Language',
-    'Authorization',
-    'Cache-Control',
-    'Cookie',
-    'Origin',
-    'Pragma',
-    'Referer',
-    'User-Agent',
-    'X-Api-Key',
-    'X-Forwarded-For',
-    'X-Forwarded-Host',
-    'X-Forwarded-Proto',
-    'X-Request-Id',
-    'X-Requested-With',
-  ],
-  responseHeaders: [
-    'Access-Control-Allow-Credentials',
-    'Access-Control-Allow-Headers',
-    'Access-Control-Allow-Methods',
-    'Access-Control-Allow-Origin',
-    'Cache-Control',
-    'Content-Security-Policy',
-    'Content-Type',
-    'Set-Cookie',
-    'Strict-Transport-Security',
-    'X-Frame-Options',
-  ],
-};
+/** How long "Undo" stays on offer. */
+const UNDO_MS = 8000;
 
 /** @type {'open' | 'locked' | 'setup'} */
 let view = 'locked';
+/**
+ * Which view of the tab is shown. "main" is the profiles, or the passphrase
+ * prompt while they are locked. The popup only has "main".
+ *
+ * @type {PageName}
+ */
+let page = 'main';
+let started = false; // true once the page has drawn itself for the first time
 let state = normalizeState(null); // replaced by refresh() before the editor is drawn
 let writtenJson = ''; // canonical form of what we last read from or wrote to storage
 let saveTimer = 0;
+let undoTimer = 0;
 let validateRun = 0;
 let refreshRun = 0;
 /** @type {ApplyStatus | null} */
 let applyStatus = null;
+let bannerText = '';
 let message = '';
 /**
  * The address of the tab the popup was opened over. It is used to offer that
@@ -136,16 +133,51 @@ let message = '';
  * @type {URL | null}
  */
 let tabUrl = null;
-/** What is typed in "Try an address"; kept while the page is redrawn. */
+/** What is typed in "Test an address"; kept while the page is redrawn. */
 let tryText = '';
 /**
- * Row id -> its element and the line under it that explains a problem.
+ * Row id -> its parts.
  *
- * @type {Map<string, { row: HTMLElement, problem: HTMLElement }>}
+ * @type {Map<string, RowParts>}
  */
 const rowElements = new Map();
 /** @type {Map<string, ProfileParts>} */
 const profileElements = new Map();
+/**
+ * Row id -> the problem a screen reader was last told about, so that it is
+ * told once and not on every key.
+ *
+ * @type {Map<string, string>}
+ */
+const spoken = new Map();
+
+// Parts of the page that say what is going on. They are made once and kept
+// while everything around them is redrawn, and their text is only touched
+// when it changes: a screen reader reads a status aloud each time it does.
+const summary = h('span', { id: 'summary', class: 'tag', role: 'status' });
+const bannerBox = h('div', { id: 'banner', class: 'notice', role: 'alert', hidden: true });
+const tabLine = h('p', { id: 'this-tab', class: 'this-tab', hidden: true });
+const profileStatus = h('p', { id: 'profile-status', class: 'hint', role: 'status' });
+const tryResult = h('span', { id: 'try-result', class: 'try-result', role: 'status' });
+const secretText = h('p');
+const secretNote = h(
+  'div',
+  { id: 'secret-warning', class: 'notice', role: 'status', hidden: true },
+  icon('warning'),
+  secretText,
+);
+const saved = h('span', { id: 'saved', class: 'saved' });
+const layoutBox = h('div', { class: 'layout' });
+const powerText = h('span', null, 'Active');
+const powerInput = h('input', {
+  type: 'checkbox',
+  class: 'switch',
+  id: 'enabled',
+  onchange: (event) => {
+    state.paused = !event.currentTarget.checked;
+    changed(true);
+  },
+});
 
 /** @param {unknown} value */
 const canonical = (value) => JSON.stringify(normalizeState(value));
@@ -168,22 +200,40 @@ function readStatus(value) {
 }
 
 /**
- * @param {number} count
- * @param {string} noun
- * @returns {string}  "1 site", "3 sites".
+ * Changes the text of an element only when it is different.
+ *
+ * @param {Element} element
+ * @param {string} text
  */
-function plural(count, noun) {
-  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+function setText(element, text) {
+  if (element.textContent !== text) element.textContent = text;
+}
+
+/**
+ * Has a screen reader say something that is not otherwise read aloud.
+ *
+ * @param {string} text
+ */
+function announce(text) {
+  live.textContent = text;
 }
 
 // ------------------------------------------------------------------- saving
+
+/** Says that what is on screen is on disk, when it is. */
+function showSaved() {
+  setText(saved, applyStatus && !applyStatus.saveError ? 'Saved, encrypted' : '');
+}
 
 function flush() {
   clearTimeout(saveTimer);
   saveTimer = 0;
   if (view !== 'open') return;
   const json = canonical(state);
-  if (json === writtenJson) return;
+  if (json === writtenJson) {
+    showSaved();
+    return;
+  }
   writtenJson = json;
   void writeState(state);
 }
@@ -202,10 +252,53 @@ function setMessage(value) {
  */
 function changed(redraw = false) {
   setMessage('');
+  setText(saved, '');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flush, 150);
   if (redraw) render();
   else void validate();
+}
+
+// --------------------------------------------------------------------- undo
+
+function hideToast() {
+  clearTimeout(undoTimer);
+  toast.hidden = true;
+  toast.replaceChildren();
+}
+
+/**
+ * Says what was just removed and offers to put it back. What was removed is
+ * kept by `undo`, in memory, until the offer goes away.
+ *
+ * @param {string} text
+ * @param {() => void} undo
+ */
+function offerUndo(text, undo) {
+  clearTimeout(undoTimer);
+  const button = h(
+    'button',
+    {
+      type: 'button',
+      id: 'undo',
+      title: 'Ctrl+Z',
+      onclick: () => {
+        hideToast();
+        undo();
+      },
+    },
+    'Undo',
+  );
+  toast.replaceChildren(h('span', null, text), button);
+  toast.hidden = false;
+  const wait = () => {
+    undoTimer = setTimeout(() => {
+      // Not while the pointer or the keyboard is on it.
+      if (toast.matches(':hover, :focus-within')) wait();
+      else hideToast();
+    }, UNDO_MS);
+  };
+  wait();
 }
 
 // -------------------------------------------------------------- what to say
@@ -227,41 +320,6 @@ function whereParts(profile) {
 }
 
 /**
- * One line under the profile's name that says what it is doing right now.
- *
- * @param {Profile} profile
- * @param {Outcome | undefined} outcome
- * @param {boolean} flagged  One of its "Applies to" rows has a problem.
- */
-function statusText(profile, outcome, flagged) {
-  if (!outcome) return '';
-  if (!profile.enabled) return 'Off: this profile changes nothing.';
-  if (!outcome.places) {
-    return flagged
-      ? 'Not applied anywhere: fix the rows marked in red first.'
-      : 'Not applied anywhere yet: it has no site.';
-  }
-  if (!outcome.changes) return 'On, but it has no header to change yet.';
-  const where = profile.scope === 'all' ? 'every site' : plural(outcome.places, 'site rule');
-  const what = plural(outcome.changes, 'header change');
-  return state.paused ? `Paused: ${what} on ${where}.` : `On: ${what} on ${where}.`;
-}
-
-/**
- * A warning for credentials that go to every site, or '' when there is
- * nothing to warn about.
- *
- * @param {Profile} profile
- */
-function secretWarning(profile) {
-  const names = unfilteredSecrets(profile);
-  if (!names.length) return '';
-  const list = names.map((name) => `"${name}"`).join(', ');
-  const verb = names.length === 1 ? 'is' : 'are';
-  return `${list} ${verb} sent to every site you visit. Choose "Only these sites" to limit it.`;
-}
-
-/**
  * The site of the tab the popup is over, when the profile does not list it
  * yet; null when there is nothing to offer.
  *
@@ -278,43 +336,6 @@ function siteToOffer(profile) {
 }
 
 /**
- * The answer of "Try an address" for the selected profile.
- *
- * @param {Profile} profile
- * @returns {{ text: string, row: string | null, verdict: 'yes' | 'no' | '' }}
- */
-function tryAddress(profile) {
-  if (!tryText.trim()) return { text: '', row: null, verdict: '' };
-  const url = parseAddress(tryText);
-  if (!url) {
-    return { text: 'Enter an address such as https://example.com/page.', row: null, verdict: '' };
-  }
-  const result = profileApplies(profile, url);
-  const row = profile.filters.find((item) => item.id === result.row);
-  const named = row ? `"${row.value.trim()}"` : '';
-  // An address cannot tell which page asks for it.
-  const from = result.from.length ? ` Only when a page of ${result.from.join(' or ')} asks.` : '';
-  switch (result.why) {
-    case 'site': {
-      const kind = row ? KIND_LABELS[row.kind].toLowerCase() : 'site';
-      return { text: `Yes: the ${kind} ${named} matches.${from}`, row: result.row, verdict: 'yes' };
-    }
-    case 'everywhere':
-      return { text: `Yes: this profile is for every site.${from}`, row: null, verdict: 'yes' };
-    case 'excepted':
-      return { text: `No: ${named} is left out.`, row: result.row, verdict: 'no' };
-    case 'broken':
-      return { text: 'No: fix the row marked in red first.', row: null, verdict: 'no' };
-    case 'unsure': {
-      const text = 'Cannot tell here: a regular expression uses syntax only the browser can check.';
-      return { text, row: null, verdict: '' };
-    }
-    default:
-      return { text: 'No: none of these sites match that address.', row: null, verdict: 'no' };
-  }
-}
-
-/**
  * Marks the rows that will not be applied and refreshes every text that
  * follows from what is typed.
  */
@@ -323,48 +344,69 @@ async function validate() {
   const { problems, outcomes, applied } = await compileRules(state, isRegexSupported);
   if (run !== validateRun || view !== 'open') return; // a newer edit is already being checked
 
-  const byRow = new Map(problems.map((problem) => [problem.id, problem.message]));
-  for (const [id, { row, problem }] of rowElements) {
-    row.classList.toggle('has-problem', byRow.has(id));
-    problem.textContent = byRow.get(id) ?? '';
-  }
-
-  const flagged = new Set(problems.map((problem) => problem.profileId));
-  for (const profile of state.profiles) {
-    const parts = profileElements.get(profile.id);
-    if (!parts) continue;
-    parts.where.replaceChildren(...whereParts(profile));
-    parts.item.classList.toggle('flagged', flagged.has(profile.id));
-    parts.here.hidden = !(tabUrl && concernsPage(profile, tabUrl));
-  }
-
-  const live = outcomes.filter((outcome) => outcome.live).length;
-  const summary = $('#summary');
-  summary.classList.toggle('live', applied > 0);
-  if (state.paused) summary.textContent = 'Paused';
-  else if (!applied) summary.textContent = 'Nothing is changed';
-  else summary.textContent = `${plural(applied, 'change')} from ${plural(live, 'profile')}`;
-
   const profile = selectedProfile(state);
+  const byRow = new Map(problems.map((problem) => [problem.id, problem.message]));
+  const clash = clashes(state, profile, outcomes);
+  /** @type {string[]} */
+  const fresh = [];
+  for (const [id, parts] of rowElements) {
+    const text = byRow.get(id) ?? '';
+    parts.row.classList.toggle('has-problem', text !== '');
+    setText(parts.problem, text);
+    for (const field of parts.fields) aria(field, 'aria-invalid', text ? 'true' : null);
+    if (text && spoken.get(id) !== text) fresh.push(`${parts.label}: ${text}`);
+    if (text) spoken.set(id, text);
+    else spoken.delete(id);
+    setText(parts.note, clashText(clash.get(id)));
+  }
+  if (fresh.length) announce(fresh.join(' '));
+
+  /** @type {Map<string, number>} */
+  const counts = new Map();
+  for (const { profileId } of problems) counts.set(profileId, (counts.get(profileId) ?? 0) + 1);
+  for (const item of state.profiles) {
+    const parts = profileElements.get(item.id);
+    if (!parts) continue;
+    const count = counts.get(item.id) ?? 0;
+    parts.where.replaceChildren(...whereParts(item));
+    parts.item.classList.toggle('flagged', count > 0);
+    setText(parts.flag, count ? plural(count, 'problem') : '');
+    parts.here.hidden = !(tabUrl && concernsPage(item, tabUrl));
+  }
+
+  const running = outcomes.filter((outcome) => outcome.live).length;
+  let pill = 'No headers are being changed';
+  let tone = '';
+  if (state.paused) {
+    pill = 'Paused';
+    tone = ' warn';
+  } else if (applied) {
+    pill = `Changing ${plural(applied, 'header')} · ${plural(running, 'profile')} on`;
+    tone = ' accent';
+  }
+  setText(summary, pill);
+  summary.className = `tag${tone}`;
+  setText(tabLine, tabUrl ? tabLineText(state, outcomes, tabUrl) : '');
+  tabLine.hidden = !tabUrl;
+
   const outcome = outcomes.find((item) => item.id === profile.id);
   const broken = problems.some(
     (problem) => problem.profileId === profile.id && problem.section === 'filters',
   );
-  $('#profile-status').textContent = statusText(profile, outcome, broken);
-  refreshApplies(profile);
+  setText(profileStatus, statusText(profile, outcome, broken, state.paused));
+  refreshApplies(profile, outcome);
 }
 
 /**
  * The parts of "Applies to" that depend on what is typed.
  *
  * @param {Profile} profile
+ * @param {Outcome | undefined} outcome
  */
-function refreshApplies(profile) {
-  const warning = /** @type {HTMLElement | null} */ (app.querySelector('#secret-warning'));
-  if (warning) {
-    warning.textContent = secretWarning(profile);
-    warning.hidden = !warning.textContent;
-  }
+function refreshApplies(profile, outcome) {
+  const warning = secretWarning(profile);
+  setText(secretText, warning);
+  secretNote.hidden = !warning;
   const hasSite = profile.filters.some((row) => !narrows(row.kind) && row.value.trim() !== '');
   const hasFrom = profile.filters.some((row) => row.enabled && row.kind === 'from');
   const nowhere = /** @type {HTMLElement | null} */ (app.querySelector('#no-sites'));
@@ -381,46 +423,116 @@ function refreshApplies(profile) {
   const appendNote = /** @type {HTMLElement | null} */ (app.querySelector('#append-note'));
   if (appendNote) appendNote.hidden = !appends || siteRows(profile).length < 2;
 
-  const result = app.querySelector('#try-result');
-  if (!result) return;
-  const answer = tryAddress(profile);
-  result.textContent = answer.text;
-  result.className = `try-result ${answer.verdict}`;
+  const answer = tryAddress(profile, outcome, tryText, state.paused);
+  setText(tryResult, answer.text);
+  tryResult.className = `try-result ${answer.verdict}`;
   for (const [id, { row }] of rowElements) row.classList.toggle('matched', id === answer.row);
 }
 
 // ----------------------------------------------------------------- the rows
 
 /**
+ * Takes a row out, moves the keyboard to its neighbour and offers "Undo".
+ *
+ * @param {Section} key
+ * @param {string} rowId
+ * @param {() => (() => void)} take  Removes the row from its profile and
+ *   returns what puts it back.
+ */
+function removeRow(key, rowId, take) {
+  const parts = rowElements.get(rowId);
+  if (!parts) return;
+  // A row's neighbours in its list are rows too.
+  const beside = parts.row.nextElementSibling ?? parts.row.previousElementSibling;
+  const besideId = beside instanceof HTMLElement ? beside.dataset.id : undefined;
+  const putBack = take();
+  changed(true);
+  const next = besideId
+    ? app.querySelector(`[data-id="${besideId}"] .remove`)
+    : app.querySelector(`[data-section="${key}"] .add`);
+  if (next instanceof HTMLElement) next.focus();
+  offerUndo(`${parts.label} removed.`, putBack);
+}
+
+/**
+ * Puts a row back where "Undo" found it, if its profile is still there.
+ *
+ * @param {string} profileId
+ * @param {string} rowId
+ * @param {(profile: Profile) => void} insert
+ */
+function restoreRow(profileId, rowId, insert) {
+  const profile = state.profiles.find((item) => item.id === profileId);
+  if (!profile || collectIds([profile]).includes(rowId)) return;
+  insert(profile);
+  state.selectedId = profile.id;
+  changed(true);
+  rowElements.get(rowId)?.fields[0]?.focus();
+}
+
+/**
  * @param {Profile} profile
  * @param {HeaderSection} key
  * @param {HeaderRow} row
+ * @param {number} number  Its place in the list, from 1.
  * @returns {HTMLElement}
  */
-function headerRow(profile, key, row) {
-  const problem = h('div', { class: 'problem' });
+function headerRow(profile, key, row, number) {
+  const label = `${ROW_WORDS[key]} ${number}`;
+  const problem = h('p', { class: 'problem', id: `problem-${row.id}` });
+  const note = h('p', { class: 'note', id: `note-${row.id}` });
+  const described = `problem-${row.id} note-${row.id}`;
   const value = h('input', {
     type: 'text',
-    class: 'value',
+    class: 'value code',
     value: row.value,
     maxLength: MAX_HEADER_VALUE,
     placeholder: 'Value',
     spellcheck: false,
     disabled: row.op === 'remove',
-    'aria-label': 'Header value',
+    'aria-label': 'Value',
+    'aria-describedby': described,
     oninput: (event) => {
       row.value = event.currentTarget.value;
       changed();
     },
   });
+  // A value that is probably a credential is drawn as dots while its box is not in use.
+  const mask = () => {
+    const secret = looksLikeCredential(row.name);
+    value.classList.toggle('secret', secret);
+    value.title = secret ? 'Shown while you type in it' : '';
+  };
+  mask();
+  const name = h('input', {
+    type: 'text',
+    class: 'name code',
+    value: row.name,
+    maxLength: MAX_HEADER_NAME,
+    placeholder: 'Header name',
+    spellcheck: false,
+    list: `names-${key}`,
+    'aria-label': 'Header name',
+    'aria-describedby': described,
+    oninput: (event) => {
+      row.name = event.currentTarget.value;
+      mask();
+      changed();
+    },
+  });
   const element = h(
     'div',
-    { class: 'row' + (row.enabled ? '' : ' off'), dataset: { id: row.id } },
+    {
+      class: 'row' + (row.enabled ? '' : ' off'),
+      role: 'group',
+      'aria-label': label,
+      dataset: { id: row.id },
+    },
     h('input', {
       type: 'checkbox',
       checked: row.enabled,
-      title: 'Enabled',
-      'aria-label': 'Enabled',
+      title: 'On',
+      'aria-label': 'On',
       onchange: (event) => {
         row.enabled = event.currentTarget.checked;
         element.classList.toggle('off', !row.enabled);
@@ -432,7 +544,7 @@ function headerRow(profile, key, row) {
       {
         class: 'op',
         value: row.op,
-        'aria-label': 'Action',
+        'aria-label': 'What to do with the header',
         onchange: (event) => {
           const chosen = event.currentTarget.value;
           row.op = OPS.find((op) => op === chosen) ?? 'set';
@@ -442,37 +554,29 @@ function headerRow(profile, key, row) {
       },
       OPS.map((op) => h('option', { value: op }, OP_LABELS[op])),
     ),
-    h('input', {
-      type: 'text',
-      class: 'name',
-      value: row.name,
-      maxLength: MAX_HEADER_NAME,
-      placeholder: 'Header name',
-      spellcheck: false,
-      list: `names-${key}`,
-      'aria-label': 'Header name',
-      oninput: (event) => {
-        row.name = event.currentTarget.value;
-        changed();
-      },
-    }),
+    name,
     value,
     h(
       'button',
       {
         type: 'button',
-        class: 'icon remove',
+        class: 'icon quiet remove',
         title: 'Remove',
+        'aria-label': `${label}: remove`,
         onclick: () => {
-          profile[key] = profile[key].filter((item) => item !== row);
-          changed(true);
+          removeRow(key, row.id, () => {
+            const at = profile[key].indexOf(row);
+            profile[key] = profile[key].filter((item) => item !== row);
+            return () => restoreRow(profile.id, row.id, (owner) => owner[key].splice(at, 0, row));
+          });
         },
       },
-      '✕',
+      icon('close'),
     ),
     problem,
+    note,
   );
-  rowElements.set(row.id, { row: element, problem });
+  rowElements.set(row.id, { row: element, problem, note, fields: [name, value], label });
   return element;
 }
 
@@ -482,20 +586,25 @@ function headerRow(profile, key, row) {
  *
  * @param {Profile} profile
  * @param {FilterRow} row
+ * @param {number} number  Its place in the list, from 1.
+ * @param {HTMLElement} hint  Where the line about the row's kind goes.
  * @returns {HTMLElement}
  */
-function siteRow(profile, row) {
+function siteRow(profile, row, number, hint) {
   /** @type {readonly FilterKind[]} */
   const kinds = profile.scope === 'all' ? NARROW_KINDS : FILTER_KINDS;
-  const problem = h('div', { class: 'problem' });
+  const label = `${ROW_WORDS.filters} ${number}`;
+  const problem = h('p', { class: 'problem', id: `problem-${row.id}` });
+  const note = h('p', { class: 'note', hidden: true });
   const value = h('input', {
     type: 'text',
-    class: 'value',
+    class: 'value code',
     value: row.value,
     maxLength: MAX_FILTER,
     placeholder: KIND_PLACEHOLDERS[row.kind],
     spellcheck: false,
-    'aria-label': 'Site or domain',
+    'aria-label': 'Site, pattern or expression',
+    'aria-describedby': `problem-${row.id} kind-hint`,
     oninput: (event) => {
       row.value = event.currentTarget.value;
       changed();
@@ -503,12 +612,17 @@ function siteRow(profile, row) {
   });
   const element = h(
     'div',
-    { class: 'row site' + (row.enabled ? '' : ' off'), dataset: { id: row.id } },
+    {
+      class: 'row site' + (row.enabled ? '' : ' off'),
+      role: 'group',
+      'aria-label': label,
+      dataset: { id: row.id },
+    },
     h('input', {
       type: 'checkbox',
       checked: row.enabled,
-      title: 'Enabled',
-      'aria-label': 'Enabled',
+      title: 'On',
+      'aria-label': 'On',
       onchange: (event) => {
         row.enabled = event.currentTarget.checked;
         element.classList.toggle('off', !row.enabled);
@@ -525,6 +639,7 @@ function siteRow(profile, row) {
           const chosen = event.currentTarget.value;
           row.kind = kinds.find((kind) => kind === chosen) ?? kinds[0];
           value.placeholder = KIND_PLACEHOLDERS[row.kind];
+          setText(hint, KIND_HINTS[row.kind]);
           changed();
         },
       },
@@ -535,33 +650,47 @@ function siteRow(profile, row) {
       'button',
       {
         type: 'button',
-        class: 'icon remove',
+        class: 'icon quiet remove',
         title: 'Remove',
+        'aria-label': `${label}: remove`,
         onclick: () => {
-          profile.filters = profile.filters.filter((item) => item !== row);
-          changed(true);
+          removeRow('filters', row.id, () => {
+            const at = profile.filters.indexOf(row);
+            profile.filters = profile.filters.filter((item) => item !== row);
+            return () => {
+              restoreRow(profile.id, row.id, (owner) => owner.filters.splice(at, 0, row));
+            };
+          });
         },
       },
-      '✕',
+      icon('close'),
     ),
     problem,
   );
-  rowElements.set(row.id, { row: element, problem });
+  // The line under the rows is about the row someone is working on.
+  element.addEventListener('focusin', () => setText(hint, KIND_HINTS[row.kind]));
+  rowElements.set(row.id, { row: element, problem, note, fields: [value], label });
   return element;
 }
 
 /**
  * Adds a row to a section, redraws, and puts the cursor in the new row.
  *
- * @param {Section} key
+ * @param {string} rowId  The id of the row that `add` adds.
  * @param {() => void} add
  */
-function addRow(key, add) {
+function addRow(rowId, add) {
   add();
   changed(true);
-  const inputs = app.querySelectorAll(`[data-section="${key}"] .row input[type="text"]`);
-  const perRow = key === 'filters' ? 1 : 2;
-  /** @type {HTMLElement | undefined} */ (inputs[inputs.length - perRow])?.focus();
+  rowElements.get(rowId)?.fields[0]?.focus();
+}
+
+/**
+ * @param {string} text
+ * @param {() => void} onclick
+ */
+function addButton(text, onclick) {
+  return h('button', { type: 'button', class: 'add', onclick }, icon('plus'), text);
 }
 
 /**
@@ -575,23 +704,26 @@ function addRow(key, add) {
 function headerBlock(profile, key, title, hint) {
   return h(
     'section',
-    { class: 'block', dataset: { section: key } },
+    { class: 'block card', dataset: { section: key } },
     h(
       'div',
       { class: 'block-head' },
       h('h2', { class: 'label' }, title),
       h('span', { class: 'hint' }, hint),
-      h(
-        'button',
-        {
-          type: 'button',
-          class: 'add',
-          onclick: () => addRow(key, () => profile[key].push(createHeader())),
-        },
-        'Add header',
-      ),
     ),
-    profile[key].map((row) => headerRow(profile, key, row)),
+    h(
+      'div',
+      { class: 'rows' },
+      profile[key].map((row, index) => headerRow(profile, key, row, index + 1)),
+    ),
+    h(
+      'div',
+      { class: 'row-actions' },
+      addButton('Add header', () => {
+        const row = createHeader();
+        addRow(row.id, () => profile[key].push(row));
+      }),
+    ),
     h(
       'datalist',
       { id: `names-${key}` },
@@ -638,9 +770,10 @@ function appliesBlock(profile) {
   const everywhere = profile.scope === 'all';
   const site = tabUrl ? siteOf(tabUrl) : '';
   const rows = profile.filters.filter((row) => !everywhere || narrows(row.kind));
+  const hint = h('p', { id: 'kind-hint', class: 'hint' }, rows[0] ? KIND_HINTS[rows[0].kind] : '');
   return h(
     'section',
-    { class: 'block', dataset: { section: 'filters' } },
+    { class: 'block card', dataset: { section: 'filters' } },
     h(
       'div',
       { class: 'block-head' },
@@ -656,24 +789,11 @@ function appliesBlock(profile) {
         scopeButton(profile, 'sites', 'Only these sites'),
         scopeButton(profile, 'all', 'Every site'),
       ),
-      h('span', { class: 'hint' }),
-      h(
-        'button',
-        {
-          type: 'button',
-          class: 'add',
-          onclick: () => {
-            const row = createFilter(everywhere ? 'except' : 'domain');
-            addRow('filters', () => profile.filters.push(row));
-          },
-        },
-        everywhere ? 'Add exception' : 'Add site',
-      ),
     ),
     everywhere
       ? [
           h('p', { class: 'callout' }, 'Every request, to any site, gets the changes below.'),
-          h('div', { id: 'secret-warning', class: 'notice', hidden: true }),
+          secretNote,
         ]
       : h(
           'p',
@@ -681,42 +801,35 @@ function appliesBlock(profile) {
           'Nothing is sent anywhere yet. Add the sites these headers are for, ',
           'or choose "Every site".',
         ),
-    rows.map((row) => siteRow(profile, row)),
-    !everywhere &&
-      h(
-        'button',
-        {
-          type: 'button',
-          id: 'add-tab-site',
-          class: 'primary',
-          hidden: true,
-          title: 'The site of the tab this popup is over',
-          onclick: () => {
-            profile.filters.push({ ...createFilter(), value: site });
-            changed(true);
+    h('div', { class: 'rows' }, rows.map((row, index) => siteRow(profile, row, index + 1, hint))),
+    h(
+      'div',
+      { class: 'row-actions' },
+      addButton(everywhere ? 'Add exception' : 'Add site', () => {
+        const row = createFilter(everywhere ? 'except' : 'domain');
+        addRow(row.id, () => profile.filters.push(row));
+      }),
+      !everywhere &&
+        h(
+          'button',
+          {
+            type: 'button',
+            id: 'add-tab-site',
+            hidden: true,
+            onclick: () => {
+              const row = { ...createFilter(), value: site };
+              addRow(row.id, () => profile.filters.push(row));
+            },
           },
-        },
-        `Add ${site}`,
-      ),
-    !everywhere &&
-      h(
-        'p',
-        { class: 'hint' },
-        'Domain covers its subdomains. URL pattern: * is anything, || starts a domain. ',
-        'Regex is tried on the whole address.',
-      ),
-    everywhere &&
-      h(
-        'p',
-        { class: 'hint' },
-        '"Except domain" leaves a site out. ',
-        '"From pages of" keeps only what pages of a site ask for.',
-      ),
+          `Add this tab's site (${site})`,
+        ),
+    ),
+    hint,
     h(
       'p',
       { id: 'from-note', class: 'hint', hidden: true },
-      'With "From pages of", an address you type or open from a bookmark is not changed: ',
-      'no page asked for it.',
+      'With "Only from pages of", an address you type or open from a bookmark is not ',
+      'changed: no page asked for it.',
     ),
     h(
       'p',
@@ -727,20 +840,24 @@ function appliesBlock(profile) {
     h(
       'div',
       { class: 'try' },
-      h('input', {
-        type: 'text',
-        id: 'try-url',
-        value: tryText,
-        maxLength: MAX_FILTER,
-        placeholder: 'Try an address: https://api.example.com/v2/users',
-        spellcheck: false,
-        'aria-label': 'Try an address',
-        oninput: (event) => {
-          tryText = event.currentTarget.value;
-          void validate();
-        },
-      }),
-      h('span', { id: 'try-result', class: 'try-result', role: 'status' }),
+      h(
+        'label',
+        null,
+        h('span', { class: 'try-label' }, 'Test an address'),
+        h('input', {
+          type: 'text',
+          id: 'try-url',
+          value: tryText,
+          maxLength: MAX_FILTER,
+          placeholder: 'https://api.example.com/v2/users',
+          spellcheck: false,
+          oninput: (event) => {
+            tryText = event.currentTarget.value;
+            void validate();
+          },
+        }),
+      ),
+      tryResult,
     ),
   );
 }
@@ -749,14 +866,38 @@ function appliesBlock(profile) {
 
 /**
  * @param {string} base
- * @returns {string}
+ * @param {boolean} numbered  "Profile 1" rather than "Profile".
+ * @returns {string}  A name no profile has yet.
  */
-function uniqueName(base) {
+function freeName(base, numbered) {
   const taken = new Set(state.profiles.map((profile) => profile.name.trim().toLowerCase()));
-  for (let n = 1; ; n++) {
+  if (!numbered && !taken.has(base.toLowerCase())) return base;
+  for (let n = numbered ? 1 : 2; ; n++) {
     const candidate = `${base} ${n}`;
     if (!taken.has(candidate.toLowerCase())) return candidate;
   }
+}
+
+/** Moves the keyboard to the selected profile's entry in the list. */
+function focusSelected() {
+  const pick = app.querySelector('.profile-item.selected .profile-pick');
+  if (pick instanceof HTMLElement) pick.focus();
+}
+
+/**
+ * Adds a profile and shows it, with the cursor on its name.
+ *
+ * @param {string} [site]  A site the new profile is for from the start.
+ */
+function addProfile(site) {
+  const color = COLORS[state.profiles.length % COLORS.length];
+  const name = site ? freeName(site.slice(0, MAX_NAME - 4), false) : freeName('Profile', true);
+  const created = createProfile(name, color);
+  if (site) created.filters.push({ ...createFilter(), value: site });
+  state.profiles.push(created);
+  state.selectedId = created.id;
+  changed(true);
+  /** @type {HTMLInputElement} */ ($('#profile-name')).select();
 }
 
 /** @param {Profile} profile */
@@ -765,9 +906,10 @@ function profileItem(profile) {
   const name = h('span', { class: 'name' }, profile.name || 'Unnamed');
   const dot = h('span', { class: 'dot', style: { background: profile.color } });
   const where = h('span', { class: 'where' }, whereParts(profile));
+  const flag = h('span', { class: 'flag' });
   const here = h(
     'span',
-    { class: 'tag here', hidden: true, title: 'Has to do with the tab this popup is over' },
+    { class: 'tag accent here', hidden: true, title: 'Has to do with the tab this popup is over' },
     'this tab',
   );
   const item = h(
@@ -802,78 +944,67 @@ function profileItem(profile) {
       },
       dot,
       name,
+      h('span', { class: 'under' }, where, flag),
       here,
-      where,
     ),
   );
-  profileElements.set(profile.id, { item, name, dot, where, here });
+  profileElements.set(profile.id, { item, name, dot, where, flag, here });
   return item;
 }
 
 function sidebar() {
+  const site = tabUrl ? siteOf(tabUrl) : '';
   return h(
     'aside',
-    { class: 'sidebar' },
+    { class: 'sidebar', 'aria-label': 'Profiles' },
     h(
       'div',
-      { id: 'profiles', role: 'list', 'aria-label': 'Profiles' },
+      { id: 'profiles', class: state.paused ? 'paused' : '', role: 'list' },
       state.profiles.map(profileItem),
     ),
+    state.profiles.length > 1 &&
+      h('p', { class: 'hint order' }, 'When two change the same header, the higher one wins.'),
     h(
       'button',
-      {
-        type: 'button',
-        id: 'new-profile',
-        onclick: () => {
-          const color = COLORS[state.profiles.length % COLORS.length];
-          const created = createProfile(uniqueName('Profile'), color);
-          state.profiles.push(created);
-          state.selectedId = created.id;
-          changed(true);
-          /** @type {HTMLInputElement} */ ($('#profile-name')).select();
-        },
-      },
+      { type: 'button', id: 'new-profile', onclick: () => addProfile() },
+      icon('plus'),
       'New profile',
     ),
+    site !== '' &&
+      h(
+        'button',
+        {
+          type: 'button',
+          id: 'new-for-tab',
+          title: `A new profile for ${site}`,
+          onclick: () => addProfile(site),
+        },
+        icon('plus'),
+        h('span', { class: 'clip' }, `New profile for ${site}`),
+      ),
   );
 }
 
 // -------------------------------------------------------- the selected one
 
 /**
- * A delete button that needs a second click, so the popup needs no dialog.
+ * Deletes a profile at once and offers to put it back.
  *
  * @param {Profile} profile
  */
-function deleteButton(profile) {
-  let armed = false;
-  const button = h(
-    'button',
-    {
-      type: 'button',
-      class: 'danger',
-      id: 'delete-profile',
-      disabled: state.profiles.length < 2,
-      title: state.profiles.length < 2 ? 'The last profile cannot be deleted' : '',
-      onclick: () => {
-        if (!armed) {
-          armed = true;
-          button.textContent = 'Click again to delete';
-          setTimeout(() => {
-            armed = false;
-            button.textContent = 'Delete';
-          }, 3000);
-          return;
-        }
-        const index = state.profiles.indexOf(profile);
-        state.profiles = state.profiles.filter((item) => item !== profile);
-        state.selectedId = state.profiles[Math.max(0, index - 1)].id;
-        changed(true);
-      },
-    },
-    'Delete',
-  );
-  return button;
+function deleteProfile(profile) {
+  const at = state.profiles.indexOf(profile);
+  state.profiles = state.profiles.filter((item) => item !== profile);
+  state.selectedId = state.profiles[Math.max(0, at - 1)].id;
+  changed(true);
+  focusSelected();
+  offerUndo(`Profile "${profile.name || 'Unnamed'}" deleted.`, () => {
+    if (view !== 'open' || state.profiles.some((item) => item.id === profile.id)) return;
+    state.profiles.splice(at, 0, profile);
+    state.selectedId = profile.id;
+    changed(true);
+    focusSelected();
+  });
 }
 
 /**
@@ -891,20 +1022,46 @@ function moveButton(profile, by) {
       class: 'icon',
       id: `move-${direction}`,
       disabled: to < 0 || to >= state.profiles.length,
-      title: `Move ${direction}. When two profiles change the same header, the upper one wins.`,
-      'aria-label': `Move ${direction}`,
+      title: `Move ${direction}. When two profiles change the same header, the higher one wins.`,
+      'aria-label': `Move ${direction} the list`,
       onclick: () => {
         state.profiles.splice(from, 1);
         state.profiles.splice(to, 0, profile);
         changed(true);
       },
     },
-    by < 0 ? '▲' : '▼',
+    icon(direction),
+  );
+}
+
+/** @param {Profile} profile */
+function duplicateButton(profile) {
+  return h(
+    'button',
+    {
+      type: 'button',
+      id: 'duplicate-profile',
+      title: 'Makes a copy that starts off',
+      onclick: () => {
+        // Normalising a copy that reuses the ids hands out fresh ones.
+        const taken = new Set(collectIds(state.profiles));
+        const [copy] = normalizeProfiles([structuredClone(profile)], taken);
+        copy.name = `${profile.name} copy`.slice(0, MAX_NAME);
+        // Two live copies would make every change twice.
+        copy.enabled = false;
+        state.profiles.splice(state.profiles.indexOf(profile) + 1, 0, copy);
+        state.selectedId = copy.id;
+        changed(true);
+      },
+    },
+    icon('copy'),
+    'Duplicate',
   );
 }
 
 /** @param {Profile} profile */
 function detailHead(profile) {
+  const last = state.profiles.length < 2;
   return h(
     'div',
     { class: 'detail-head', dataset: { id: 'head' } },
@@ -913,7 +1070,7 @@ function detailHead(profile) {
       class: 'color',
       value: profile.color,
       title: 'Colour',
-      'aria-label': 'Colour',
+      'aria-label': 'Colour of this profile in the list',
       oninput: (event) => {
         profile.color = event.currentTarget.value;
         const dot = profileElements.get(profile.id)?.dot;
@@ -951,31 +1108,29 @@ function detailHead(profile) {
       }),
       'On',
     ),
-    h(
-      'button',
-      {
-        type: 'button',
-        id: 'duplicate-profile',
-        title: 'Makes a copy that starts switched off',
-        onclick: () => {
-          // Normalising a copy that reuses the ids hands out fresh ones.
-          const taken = new Set(collectIds(state.profiles));
-          const [copy] = normalizeProfiles([structuredClone(profile)], taken);
-          copy.name = `${profile.name} copy`.slice(0, MAX_NAME);
-          // Two live copies would make every change twice.
-          copy.enabled = false;
-          state.profiles.splice(state.profiles.indexOf(profile) + 1, 0, copy);
-          state.selectedId = copy.id;
-          changed(true);
+    // The rest needs room, and a slip is costlier in a popup that closes at a click.
+    !isPopup && [
+      duplicateButton(profile),
+      moveButton(profile, -1),
+      moveButton(profile, 1),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'danger',
+          id: 'delete-profile',
+          disabled: last,
+          title: last ? 'The last profile cannot be deleted' : '',
+          onclick: () => deleteProfile(profile),
         },
-      },
-      'Duplicate',
-    ),
-    moveButton(profile, -1),
-    moveButton(profile, 1),
-    deleteButton(profile),
+        icon('trash'),
+        'Delete',
+      ),
+    ],
   );
 }
+
+// ------------------------------------------------------ backup and passphrase
 
 /** Import and export: only in the full tab. */
 function fileBlock() {
@@ -992,17 +1147,18 @@ function fileBlock() {
   });
   return h(
     'section',
-    { class: 'block', dataset: { section: 'files' } },
-    h(
-      'div',
-      { class: 'block-head' },
-      h('h2', { class: 'label' }, 'Import and export'),
-      h('span', { class: 'hint' }, 'Profiles as a JSON file.'),
-    ),
+    { class: 'card', dataset: { section: 'files' } },
+    h('h2', null, 'Import and export'),
+    h('p', { class: 'hint' }, 'Profiles as a JSON file. Importing adds to what is here.'),
     h(
       'div',
       { class: 'buttons' },
-      h('button', { type: 'button', id: 'import', onclick: () => fileInput.click() }, 'Import'),
+      h(
+        'button',
+        { type: 'button', id: 'import', onclick: () => fileInput.click() },
+        icon('import'),
+        'Import',
+      ),
       fileInput,
       h(
         'button',
@@ -1011,25 +1167,35 @@ function fileBlock() {
           id: 'export-one',
           onclick: () => exportProfiles([selectedProfile(state)]),
         },
-        'Export this profile',
+        icon('export'),
+        h('span', { id: 'export-one-name', class: 'clip' }),
       ),
       h(
         'button',
         { type: 'button', id: 'export-all', onclick: () => exportProfiles(state.profiles) },
+        icon('export'),
         'Export all profiles',
       ),
     ),
     h('p', { id: 'message', class: 'hint', role: 'status' }, message),
     h(
-      'p',
-      { class: 'hint' },
-      'Exported files are not encrypted: they hold your header values as plain text, ',
-      'including any tokens or cookies. Imported profiles start switched off.',
+      'div',
+      { class: 'notice' },
+      icon('warning'),
+      h(
+        'p',
+        null,
+        'Exported files are not encrypted: they hold your header values as plain text, ',
+        'including any tokens or cookies. Imported profiles start off.',
+      ),
     ),
   );
 }
 
-function banner() {
+// ------------------------------------------------- the bars around the views
+
+/** What is wrong right now, above the editor; nothing while all is well. */
+function syncBanner() {
   const lines = [];
   if (state.paused) lines.push('Paused: no headers are being changed.');
   if (applyStatus && !applyStatus.ok) {
@@ -1041,59 +1207,144 @@ function banner() {
       `Your changes could not be saved and will be gone when the browser closes: ${reason}`,
     );
   }
-  return h(
-    'div',
-    { id: 'banner', class: 'notice', hidden: lines.length === 0 },
-    lines.map((line) => h('p', null, line)),
-  );
+  const text = lines.join('\n');
+  if (text === bannerText) return;
+  bannerText = text;
+  bannerBox.hidden = lines.length === 0;
+  if (lines.length === 0) {
+    bannerBox.replaceChildren();
+    return;
+  }
+  const body = h('div', null, lines.map((line) => h('p', null, line)));
+  bannerBox.replaceChildren(icon('warning'), body);
 }
 
-function topBar() {
+/** Brings the switch at the top in line with the profiles. */
+function syncTools() {
+  powerInput.checked = !state.paused;
+  setText(powerText, state.paused ? 'Paused' : 'Active');
+}
+
+/**
+ * Shows another view of the tab.
+ *
+ * @param {PageName} name
+ */
+function show(name) {
+  flush();
+  page = name;
+  draw();
+  const current = tools.querySelector(`#view-${name}`);
+  if (current instanceof HTMLElement) current.focus();
+}
+
+/** The views of the tab, as a row of buttons in the bar at the top. */
+function viewNav() {
+  /** @type {[PageName, string][]} */
+  let items = [
+    ['main', 'Profiles'],
+    ['settings', 'Backup and passphrase'],
+    ['about', 'About'],
+  ];
+  if (view !== 'open') {
+    items = [
+      ['main', view === 'setup' ? 'Get started' : 'Unlock'],
+      ['about', 'About'],
+    ];
+  }
   return h(
-    'header',
-    { class: 'topbar', dataset: { id: 'top' } },
-    h('h1', null, 'LibreHeaders'),
-    h('span', { id: 'summary', class: 'tag', role: 'status' }),
-    h(
-      'label',
-      { class: 'power', title: 'Switches every profile off at once, and back on' },
-      h('input', {
-        type: 'checkbox',
-        class: 'switch',
-        id: 'enabled',
-        checked: !state.paused,
-        onchange: (event) => {
-          state.paused = !event.currentTarget.checked;
-          changed(true);
-        },
-      }),
-      'Enabled',
-    ),
-    h(
-      'button',
-      {
-        type: 'button',
-        id: 'lock',
-        title: 'Stops every header change until the passphrase is entered again',
-        onclick: () => {
-          flush();
-          void lock();
-        },
-      },
-      'Lock',
-    ),
-    isPopup &&
+    'nav',
+    { class: 'views', 'aria-label': 'Views', dataset: { id: 'views' } },
+    items.map(([name, label]) =>
       h(
         'button',
         {
           type: 'button',
-          id: 'open-tab',
-          title: 'More room, import and export, and the passphrase',
-          onclick: () => void chrome.runtime.openOptionsPage(),
+          id: `view-${name}`,
+          class: page === name ? 'on' : '',
+          'aria-current': page === name ? 'page' : 'false',
+          onclick: () => show(name),
         },
-        'Open in a tab',
+        label,
       ),
+    ),
   );
+}
+
+function lockButton() {
+  return h(
+    'button',
+    {
+      type: 'button',
+      id: 'lock',
+      title: 'Stops every header change until the passphrase is entered again',
+      onclick: () => {
+        flush();
+        void lock();
+      },
+    },
+    icon('lock'),
+    'Lock',
+  );
+}
+
+function openTabButton() {
+  return h(
+    'button',
+    {
+      type: 'button',
+      id: 'open-tab',
+      title: 'More room, import and export, the passphrase, and about this extension',
+      onclick: () => void chrome.runtime.openOptionsPage(),
+    },
+    icon('external'),
+    'Open in a tab',
+  );
+}
+
+/** The bar at the top, next to the name: the views, and what is on. */
+function drawTools() {
+  const pause = h(
+    'label',
+    { class: 'power', title: 'Pauses every profile at once, and starts them again' },
+    powerInput,
+    powerText,
+  );
+  tools.replaceChildren(
+    ...flatten([
+      !isPopup && viewNav(),
+      h('span', { class: 'spacer' }),
+      view === 'open' && [summary, pause, lockButton(), isPopup && openTabButton()],
+    ]),
+  );
+}
+
+/** The line at the bottom: what this is, and where its source is. */
+function drawFoot() {
+  const about = isPopup
+    ? [
+        'Free software · ',
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'link',
+            id: 'about-link',
+            onclick: async () => {
+              await askForAbout();
+              void chrome.runtime.openOptionsPage();
+            },
+          },
+          'About',
+        ),
+      ]
+    : [
+        'Free software, GPL-3.0-or-later · ',
+        link(LINKS.source, 'Source code'),
+        ' · ',
+        link(LINKS.problems, 'Report a problem'),
+      ];
+  foot.replaceChildren(h('p', { id: 'foot-about' }, `LibreHeaders ${VERSION} · `, about), saved);
 }
 
 /**
@@ -1110,40 +1361,70 @@ function focusedControl() {
   return { id, index: [...holder.querySelectorAll('input, select, button')].indexOf(active) };
 }
 
+/** Redraws what depends on the profiles, in the view that is shown. */
 function render() {
-  const focused = focusedControl();
-  rowElements.clear();
-  profileElements.clear();
+  if (view !== 'open') return;
+  syncTools();
+  syncBanner();
+  showSaved();
   const profile = selectedProfile(state);
   state.selectedId = profile.id;
+  if (page !== 'main') {
+    const name = document.querySelector('#export-one-name');
+    if (name) setText(name, `Export "${profile.name || 'Unnamed'}"`);
+    void validate();
+    return;
+  }
 
-  app.replaceChildren(
-    topBar(),
-    banner(),
+  const focused = focusedControl();
+  const scrolled = [...layoutBox.children].map((pane) => pane.scrollTop);
+  rowElements.clear();
+  profileElements.clear();
+  layoutBox.replaceChildren(
+    sidebar(),
     h(
-      'div',
-      { class: 'layout' },
-      sidebar(),
-      h(
-        'main',
-        { class: 'detail' },
-        detailHead(profile),
-        h('p', { id: 'profile-status', class: 'hint', role: 'status' }),
-        appliesBlock(profile),
-        headerBlock(profile, 'requestHeaders', 'Request headers', 'Sent to the server.'),
-        headerBlock(profile, 'responseHeaders', 'Response headers', 'Seen by the page.'),
-      ),
+      'section',
+      { class: 'detail', 'aria-label': 'The selected profile' },
+      detailHead(profile),
+      profileStatus,
+      appliesBlock(profile),
+      headerBlock(profile, 'requestHeaders', 'Request headers', 'Sent to the server.'),
+      headerBlock(profile, 'responseHeaders', 'Response headers', 'Seen by the page.'),
     ),
-    // What belongs to the whole extension rather than to one profile.
-    ...(isPopup ? [] : [h('div', { class: 'extras' }, fileBlock(), passphraseSection())]),
   );
+  for (const [index, pane] of [...layoutBox.children].entries()) {
+    pane.scrollTop = scrolled[index] ?? 0;
+  }
 
   if (focused) {
-    const holder = app.querySelector(`[data-id="${focused.id}"]`);
+    const holder = document.querySelector(`[data-id="${focused.id}"]`);
     const again = holder?.querySelectorAll('input, select, button')[focused.index];
     /** @type {HTMLElement | undefined} */ (again)?.focus();
   }
   void validate();
+}
+
+/** Draws the whole page: the bars, and the view that the stored data calls for. */
+function draw() {
+  if (view !== 'open' && page === 'settings') page = 'main';
+  document.body.classList.toggle('gated', view !== 'open' && page === 'main');
+  drawTools();
+  drawFoot();
+  if (page === 'about') {
+    app.replaceChildren(aboutView());
+  } else if (view !== 'open') {
+    app.replaceChildren(gate(view));
+  } else if (page === 'settings') {
+    app.replaceChildren(
+      bannerBox,
+      h('h1', null, 'Backup and passphrase'),
+      h('div', { class: 'extras' }, fileBlock(), passphraseCard()),
+    );
+  } else {
+    const heading = h('h1', { class: 'sr-only' }, 'Profiles');
+    app.replaceChildren(...flatten([heading, bannerBox, isPopup && tabLine, layoutBox]));
+  }
+  render();
 }
 
 // ------------------------------------------------------------ import / export
@@ -1172,6 +1453,11 @@ function exportProfiles(profiles) {
  * @param {File} file
  */
 async function importProfiles(file) {
+  // The file picker only suggests .json files; this is what refuses the others.
+  if (!/\.json$/i.test(file.name)) {
+    setMessage('Nothing was imported: choose a file whose name ends in .json.');
+    return;
+  }
   /** @type {unknown} */
   let data = null;
   try {
@@ -1190,14 +1476,14 @@ async function importProfiles(file) {
     setMessage('Nothing was imported: that file is not a LibreHeaders export.');
     return;
   }
-  // Imported profiles arrive switched off: headers from a file should not
-  // start flowing until the user has looked at them.
+  // Imported profiles arrive off: headers from a file should not start
+  // flowing until the user has looked at them.
   for (const profile of incoming) profile.enabled = false;
   state.profiles.push(...incoming);
   changed(true);
   const names = incoming.map((profile) => profile.name).join(', ');
   const count = plural(incoming.length, 'profile');
-  setMessage(`Imported ${count}, switched off: ${names}. Look at them, then switch them on.`);
+  setMessage(`Imported ${count}, off: ${names}. Look at them, then switch them on.`);
 }
 
 // --------------------------------------------------------------------- wiring
@@ -1229,31 +1515,52 @@ async function refresh() {
   if (run !== refreshRun) return; // a newer change is already being shown
   clearTimeout(saveTimer);
   saveTimer = 0;
+  const unlockedNow = started && view !== 'open' && loaded.view === 'open';
   view = loaded.view;
   if (loaded.view === 'open') {
     state = loaded.state;
     writtenJson = canonical(state);
     applyStatus = readStatus(stored.applyStatus);
     tabUrl = tab;
-    render();
+    forgetErased();
+    draw();
+    if (unlockedNow && page === 'main') focusSelected();
+    started = true;
     return;
   }
-  // Locked: this page forgets the profiles too.
+  // Locked: this page forgets the profiles too, and anything it kept for "Undo".
   state = normalizeState(null);
   writtenJson = '';
   applyStatus = null;
   tabUrl = null;
   tryText = '';
+  bannerText = '';
   rowElements.clear();
   profileElements.clear();
-  app.replaceChildren(gate(loaded.view, isPopup));
-  app.querySelector('input')?.focus();
+  spoken.clear();
+  hideToast();
+  layoutBox.replaceChildren();
+  bannerBox.replaceChildren();
+  bannerBox.hidden = true;
+  for (const kept of [summary, tabLine, profileStatus, tryResult, secretText, saved, live]) {
+    kept.textContent = '';
+  }
+  draw();
+  if (page === 'main') app.querySelector('input')?.focus();
+  started = true;
+}
+
+/** Shows "About" when the popup asked for it. Only the tab has that view. */
+async function followIntent() {
+  if (!isPopup && (await takeIntent())) show('about');
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && changes.intent?.newValue !== undefined) void followIntent();
   if (area === 'session' && changes.applyStatus && view === 'open') {
     applyStatus = readStatus(changes.applyStatus.newValue);
-    document.querySelector('#banner')?.replaceWith(banner());
+    syncBanner();
+    if (!saveTimer) showSaved();
   }
   if (area === 'session' && changes.unlocked) {
     // Locked or unlocked, from here or from another window. A change of
@@ -1280,5 +1587,15 @@ addEventListener('pagehide', flush);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) flush();
 });
+document.addEventListener('keydown', (event) => {
+  // Ctrl+Z takes back a removal while "Undo" is on offer, unless a text box
+  // has the keyboard: there the keys undo typing, as they always do.
+  const typing = event.target instanceof HTMLInputElement && event.target.type === 'text';
+  if (event.key !== 'z' || !(event.ctrlKey || event.metaKey) || typing || toast.hidden) return;
+  const undo = toast.querySelector('#undo');
+  if (!(undo instanceof HTMLElement)) return;
+  event.preventDefault();
+  undo.click();
+});
 
-void refresh();
+void refresh().then(followIntent);

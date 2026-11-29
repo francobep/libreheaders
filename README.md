@@ -20,15 +20,23 @@ is free software, has no dependencies and no build step. The
   live.
 - **Every profile says where it applies.** A new profile sends nothing until you add a site or
   choose "Every site" on purpose. A site is a domain (subdomains included), a URL pattern or a
-  regular expression. "Except domain" leaves a site out, and "From pages of" keeps only the
+  regular expression. "Except domain" leaves a site out, and "Only from pages of" keeps only the
   requests that pages of a site make.
-- **Try an address** tells you whether a profile would apply to it, and why.
-- **The popup knows the tab it is over**: it marks the profiles that concern that tab and adds
-  its site to a profile with one click.
-- A global **Enabled** switch pauses everything.
+- **Test an address** tells you whether a profile changes anything there, and why: which row
+  matches, or that the profile is off, paused or has no header yet.
+- **It says what is going on.** The top of the page counts the headers being changed; a row
+  that a higher profile overrules says so; a row the browser cannot apply says why.
+- **The popup knows the tab it is over**: it says how many profiles change headers there, marks
+  them, and adds the tab's site to a profile, or starts a profile for it, with one click.
+- One switch at the top **pauses** everything.
 - A **passphrase** of your choice encrypts your profiles before they are stored on the device. It
-  is asked for each time the browser starts; until you enter it, no header is changed.
+  is asked for each time the browser starts; until you enter it, no headers are changed.
+- **Nothing is lost to a slip.** Removing a row or a profile offers "Undo"; erasing everything,
+  the way out of a forgotten passphrase, asks for a word to be typed first.
+- **Values that look like credentials show as dots** until you click in their box.
 - **Export** and **Import** share profiles as JSON. Imported profiles are added switched off.
+- **About**, in the full tab, lists what the extension can and cannot do, where your data is,
+  and where the source is. It can be read before you choose a passphrase.
 
 Rows that the browser cannot apply are marked with the reason and left out; the rest of the
 profile keeps working.
@@ -38,19 +46,19 @@ profile keeps working.
 People put access tokens and session cookies into a header editor. This one is built so that you
 do not have to take anyone's word for what happens to them.
 
-| What we say                                                                                       | What holds us to it                                                                                                                                           |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| What you read is what runs: no bundler, no minifier, no third-party code.                         | Releases are `extension/` zipped as it is. [`tools/verify.py`](tools/verify.py) compares any copy, even an installed one, with the source.                    |
-| It cannot make a network request. Not "does not": cannot.                                         | The content security policy allows no connections, so the browser refuses. The tests try from the page and from the service worker.                           |
-| It never sees your traffic.                                                                       | It hands rules to the browser's `declarativeNetRequest` engine and registers no request listener. It does not have the `webRequest` permission.               |
-| Your profiles are never on disk in a readable form.                                               | Stored as AES-256-GCM ciphertext; the key comes from your passphrase, which is not stored. The tests search every file of the browser profile.                |
-| No telemetry, no analytics, no account. Header values never leave the device.                     | No network, and the audit rejects synced storage.                                                                                                             |
-| Web pages cannot talk to it or load its files.                                                    | No content scripts, no web-accessible resources, no listener for outside messages. The audit rejects a manifest that adds one.                                |
-| It cannot run code from a string, or turn a string into HTML.                                     | A strict content security policy and Trusted Types make the browser itself refuse. The tests try, and check that it does.                                     |
-| A profile sends nothing until you say where, and "every site" is never a fallback.                | A new profile has no site and installs no rule; neither does one whose sites or narrowing rows are all broken. Imported profiles arrive switched off. Tested. |
-| It looks at the address of one tab only: the one its popup is opened over.                        | One `tabs.query` call in one file, pinned by the audit. The address is stored only when you add it as a site; a test checks that nothing is stored before.    |
-| It uses 17 browser API calls, and they are listed.                                                | The list is in [`tools/audit.py`](tools/audit.py). A new API, a new permission or a wider policy fails CI until the list is changed in review.                |
-| Every release can be rebuilt by anyone, bit for bit, and is signed by the workflow that built it. | [`tools/package.py`](tools/package.py) is deterministic; releases carry a checksum and a build provenance attestation.                                        |
+| What we say                                                                                       | What holds us to it                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| What you read is what runs: no bundler, no minifier, no third-party code.                         | Releases are `extension/` zipped as it is. [`tools/verify.py`](tools/verify.py) compares any copy, even an installed one, with the source.                                                                                                                    |
+| It sends and fetches nothing. Not "does not": its pages and its worker cannot.                    | The content security policy allows no connections, so the browser refuses; the tests try from the page and from the service worker. The one way out is a link that you click, and the audit holds the list of where links may lead: this project's own pages. |
+| It never sees your traffic.                                                                       | It hands rules to the browser's `declarativeNetRequest` engine and registers no request listener. It does not have the `webRequest` permission.                                                                                                               |
+| Your profiles are never on disk in a readable form.                                               | Stored as AES-256-GCM ciphertext; the key comes from your passphrase, which is not stored. The tests search every file of the browser profile.                                                                                                                |
+| No telemetry, no analytics, no account. Header values never leave the device.                     | Nothing is sent, and the audit rejects synced storage.                                                                                                                                                                                                        |
+| Web pages cannot talk to it or load its files.                                                    | No content scripts, no web-accessible resources, no listener for outside messages. The audit rejects a manifest that adds one.                                                                                                                                |
+| It cannot run code from a string, or turn a string into HTML.                                     | A strict content security policy and Trusted Types make the browser itself refuse. The tests try, and check that it does.                                                                                                                                     |
+| A profile sends nothing until you say where, and "every site" is never a fallback.                | A new profile has no site and installs no rule; neither does one whose sites or narrowing rows are all broken. Imported profiles arrive switched off. Tested.                                                                                                 |
+| It looks at the address of one tab only: the one its popup is opened over.                        | One `tabs.query` call in one file, pinned by the audit. The address is stored only when you add it as a site; a test checks that nothing is stored before.                                                                                                    |
+| It uses 18 browser API calls, and they are listed.                                                | The list is in [`tools/audit.py`](tools/audit.py). A new API, a new permission or a wider policy fails CI until the list is changed in review.                                                                                                                |
+| Every release can be rebuilt by anyone, bit for bit, and is signed by the workflow that built it. | [`tools/package.py`](tools/package.py) is deterministic; releases carry a checksum and a build provenance attestation.                                                                                                                                        |
 
 If you want to review the code, start with [docs/AUDIT.md](docs/AUDIT.md): it gives a reading
 order, says where each sensitive thing lives, and shows how to verify a release. The limits of
@@ -83,20 +91,24 @@ would allow that LibreHeaders does not do.
 - **After every browser start the profiles are locked**, and no header is changed until you enter
   the passphrase. That is the price of keeping header values off the disk.
 - **The encryption is as strong as the passphrase.** Someone who copies your browser profile can
-  try passphrases for as long as they like. Several unrelated words are a good choice.
+  try passphrases for as long as they like. Several unrelated words are a good choice. It needs
+  at least 8 characters and takes up to 1000.
+- **"Show" makes a passphrase readable on the screen** while you type it, and nowhere else: the
+  box goes back to dots when the form is sent, and the tests check that a passphrase typed that
+  way reaches no file.
 - **Exported files are not encrypted.** They hold your header values as plain text; treat them
   like passwords.
 - **Keep credentials on their sites.** A profile for "Every site" sends its headers everywhere;
   LibreHeaders warns when one of them looks like a credential.
 - **A site says where a request goes, not who makes it.** If a profile adds a token for
   `api.example.com`, any page that makes your browser request `api.example.com` gets it attached.
-  A "From pages of" row changes that: only requests made by pages of the site you name are
+  An "Only from pages of" row changes that: only requests made by pages of the site you name are
   changed. An address you type yourself then goes out unchanged too, because no page asked for it.
 - **Where two profiles disagree, the upper one wins.** That holds for Set and Remove. Two Appends
   to the same header both apply, the upper profile's first.
 - **Append counts matching rows.** If two site rows of one profile match the same request, an
   Append is applied twice. Keep the sites of such a profile from overlapping.
-- **"Try an address" is a second opinion.** It follows the matching rules the browser documents,
+- **"Test an address" is a second opinion.** It follows the matching rules the browser documents,
   and the tests compare the two on a list of cases, but the browser is what decides.
 - **Removing a response header can remove a protection.** Taking away a site's
   `Content-Security-Policy` or `X-Frame-Options` does what it says, for every page that matches.

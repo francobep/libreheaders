@@ -44,6 +44,7 @@ POLICY = {
         "declarativeNetRequest.getSessionRules",
         "declarativeNetRequest.isRegexSupported",
         "declarativeNetRequest.updateSessionRules",
+        "runtime.getManifest",
         "runtime.onInstalled.addListener",
         "runtime.onStartup.addListener",
         "runtime.openOptionsPage",
@@ -67,6 +68,20 @@ POLICY = {
     "crypto_file": "lib/vault.js",
     "crypto_algorithms": ["AES-GCM", "PBKDF2", "SHA-256"],
     "kdf_iterations_at_least": 600_000,
+    # Where a link in the extension's pages may lead: the project's own pages and
+    # nowhere else. A link is followed only when a person clicks it.
+    "links": [
+        "https://github.com/francobep/libreheaders",
+        "https://github.com/francobep/libreheaders/blob/main/CHANGELOG.md",
+        "https://github.com/francobep/libreheaders/blob/main/CONTRIBUTING.md",
+        "https://github.com/francobep/libreheaders/blob/main/LICENSE",
+        "https://github.com/francobep/libreheaders/blob/main/PRIVACY.md",
+        "https://github.com/francobep/libreheaders/blob/main/SECURITY.md",
+        "https://github.com/francobep/libreheaders/blob/main/docs/AUDIT.md",
+        "https://github.com/francobep/libreheaders/blob/main/docs/PERMISSIONS.md",
+        "https://github.com/francobep/libreheaders/blob/main/docs/THREAT-MODEL.md",
+        "https://github.com/francobep/libreheaders/issues",
+    ],
     # Files allowed to make a network request: none. The content security
     # policy above has no connect-src, so the browser would refuse one anyway.
     "fetch_calls": {},
@@ -115,6 +130,11 @@ CHROME_API = re.compile(r"\bchrome\.((?:[A-Za-z]+\.)*[A-Za-z]+)")
 # import(...), or an import/export whose source is not a relative path.
 NOT_A_LOCAL_STATIC_IMPORT = re.compile(
     r"""\bimport\s*\(|^\s*import\s+['"](?!\.{1,2}/)|^\s*(?:import\b.*|export\b.*|\})\s*\bfrom\s+['"](?!\.{1,2}/)"""
+)
+
+# Ways to make a link or go somewhere without link() in lib/dom.js.
+LINK_MAKING = (
+    r"\.href\s*=(?!=)|\bwindow\s*\.\s*open\b|\blocation\s*\.\s*(assign|replace|href)\b|createElement\(\s*['\"]a['\"]"
 )
 
 # A browser's name as a word. The lower-case "chrome." of the extension API does not match.
@@ -244,6 +264,14 @@ def audit_javascript() -> None:
         if any(NOT_A_LOCAL_STATIC_IMPORT.search(line) for line in code_lines(text))
     ]
     check("modules are imported statically, from this folder only", not remote, remote)
+
+    listed = sorted(re.findall(r"'(https?://[^']*)'", scripts.get("lib/links.js", "")))
+    check("the pages link only to the addresses in the policy", listed == sorted(POLICY["links"]), listed)
+    code = {name: "\n".join(code_lines(text)) for name, text in scripts.items() if name != "lib/dom.js"}
+    loose = [name for name, text in code.items() if re.search(r"\blink\s*\((?!\s*LINKS\.\w+\s*[,)])", text)]
+    check("every link out of the extension is one of those", not loose, loose)
+    makers = [name for name, text in code.items() if re.search(LINK_MAKING, text)]
+    check("only the DOM builder can make a link or open a window", not makers, makers)
 
     readers = sorted(name for name, text in scripts.items() if re.search(r"\bchrome\s*\.\s*tabs\b", text))
     check("one file asks which tab is in front, and only that", readers == POLICY["tab_readers"], readers)

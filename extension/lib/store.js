@@ -8,6 +8,7 @@
 //                                            state        the profiles (see model.js)
 //                                            lock         a request to lock (see lock())
 //                                            applyStatus  what the service worker did last
+//                                            intent       the popup asking the tab for "About"
 //
 // Header values, which can be tokens or cookies, are therefore never on disk
 // in a readable form: the browser forgets session storage when it closes, and
@@ -114,6 +115,26 @@ export async function unlock(passphrase) {
   }
   await chrome.storage.session.set({ unlocked, state: normalizeState(raw) });
   return true;
+}
+
+/**
+ * Asks the full-tab editor to show its "About" view; the popup has no room
+ * for it. The note is taken, and removed, by takeIntent().
+ *
+ * @returns {Promise<void>}
+ */
+export function askForAbout() {
+  return chrome.storage.session.set({ intent: 'about' });
+}
+
+/**
+ * @returns {Promise<boolean>}  True, once, when "About" was asked for.
+ */
+export async function takeIntent() {
+  const { intent } = await chrome.storage.session.get('intent');
+  if (intent === undefined) return false;
+  await chrome.storage.session.remove('intent');
+  return intent === 'about';
 }
 
 /**

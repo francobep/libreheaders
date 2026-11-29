@@ -27,7 +27,7 @@ The extension treats all of these as untrusted:
 
 Web pages are not on this list because they have no way in: there are no content scripts, no
 web-accessible resources and no message listener of any kind. Network responses are not on it
-either, because the extension cannot make a request.
+either, because the extension's pages and its worker cannot make a request.
 
 ## Threats and defences
 
@@ -45,7 +45,9 @@ A stolen or shared computer, a backup, a disk image, another program that reads 
   - The header rules are _session_ rules of `declarativeNetRequest`, which the browser also keeps
     in memory only. (It writes the other kind, dynamic rules, to disk as plain text.)
   - Every box of the editor sets `autocomplete="off"`. Without it the browser copies what is typed
-    into a tab to the files it restores closed tabs from.
+    into a tab to the files it restores closed tabs from. That includes a passphrase box while
+    "Show" is on: for that time it is a text box, and it opts out before it becomes one
+    (`passphraseField()` in [`ui/gate.js`](../extension/ui/gate.js)).
   - A stored vault that was altered does not open (AES-GCM authenticates it), and one that asks
     for a weaker key derivation or is malformed is refused before any key is derived.
 - **Checked by:** tests "no part of the profile can be read in any file of the browser profile"
@@ -53,18 +55,31 @@ A stolen or shared computer, a backup, a disk image, another program that reads 
   header name, a request and a response header value and a filter; "after a restart the editor
   only asks for the passphrase", "...nothing is in memory and no rule is installed", "no rule is
   in the rule store that the browser keeps on disk", "every box of the editor opts out of the
-  browser's saving of typed text", "a vault that was altered on disk does not open" and "a stored
-  vault that asks for a weaker key, or is malformed, is refused"; the audit section "encryption
-  at rest" (one write to disk, one file with cryptography, the algorithms, the rounds).
+  browser's saving of typed text", '...nor the passphrase that is on the screen with "Show" on',
+  "no passphrase that was typed is in any file", "a vault that was altered on disk does not open"
+  and "a stored vault that asks for a weaker key, or is malformed, is refused"; the audit section
+  "encryption at rest" (one write to disk, one file with cryptography, the algorithms, the
+  rounds).
 
 ### Your header values are sent to someone
 
-- **Defence:** the extension has no network access. Its content security policy contains no
-  `connect-src`, so under `default-src 'none'` the browser refuses every `fetch`, `XMLHttpRequest`
-  and `WebSocket` from its pages and from its service worker. This is enforced by the browser,
-  not by the absence of code. Nothing is ever written to synced storage.
-- **Checked by:** tests "the extension's pages cannot make network requests" and "the service
-  worker cannot make network requests"; the audit (content security policy, no `fetch` anywhere).
+- **Defences:**
+  - The extension's pages and its service worker cannot connect to anything. The content security
+    policy contains no `connect-src`, so under `default-src 'none'` the browser refuses every
+    `fetch`, `XMLHttpRequest` and `WebSocket` from them, and loads no image, style or script from
+    outside the package. This is enforced by the browser, not by the absence of code. Nothing is
+    ever written to synced storage.
+  - A content security policy does not stop navigation, so links are the one way out, and they
+    are pinned. Only `link()` in [`lib/dom.js`](../extension/lib/dom.js) can make one; it accepts
+    `https://` addresses only, opens them in a new tab and sends no referrer. Every address is in
+    [`lib/links.js`](../extension/lib/links.js), all of them pages of this project, and the audit
+    holds the same list. A link is followed when a person clicks it; nothing in the code clicks,
+    opens a window or changes the address of a page.
+- **Checked by:** tests "the extension's pages cannot make network requests", "the service
+  worker cannot make network requests" and "every link in the pages is https, opens in a new tab,
+  tells the site nothing, and is on the list"; the audit (content security policy, no `fetch`
+  anywhere, "the pages link only to the addresses in the policy", "every link out of the
+  extension is one of those", "only the DOM builder can make a link or open a window").
 
 ### The extension watches your traffic
 
@@ -93,19 +108,21 @@ A stolen or shared computer, a backup, a disk image, another program that reads 
     profile whose sites are all invalid, switched off or blank installs no rules, and so does one
     with a row that was meant to narrow it and cannot be used (`collectConditions()` in
     `lib/rules.js`).
-  - A "From pages of" row limits a profile to the requests that pages of the named sites make,
+  - An "Only from pages of" row limits a profile to the requests that pages of the named sites make,
     so that another page cannot have the credential attached by asking for the same address.
   - Imported profiles arrive switched off, and so does the copy when a profile is duplicated.
   - When a request header that looks like a credential is in a profile for every site, the
     editor says so.
   - Each profile has its own switch, and one switch pauses everything.
+  - The popup's button that adds the site of the tab it is over says which site, and adds it to
+    the profile that is shown; it is not the highlighted button of the page.
 - **Checked by:** tests "a new profile says that it is applied nowhere" and "...so it installs no
   rule and its header goes nowhere"; '"Every site" is chosen by hand, and only then does the
   header go everywhere'; "a profile whose only filter is broken changes nothing (never falls back
   to all URLs)"; "a profile whose sites are all switched off or blank applies nowhere either"; "a
-  row that narrows a profile and cannot be used leaves it applied nowhere, never wider";
-  '"From pages of": a request a page of that site makes is changed, the same request from another
-  page is not'; "import adds the profiles, switched off, and leaves the others as they were"; "a
+  row that narrows a profile and cannot be used leaves it applied nowhere, never wider"; '"Only
+  from pages of": a request a page of that site makes is changed, the same from another page is
+  not'; "import adds the profiles, switched off, and leaves the others as they were"; "a
   credential sent to every site is pointed out" and "pausing stops every profile".
 
 ### A header value smuggles in another header
@@ -128,6 +145,27 @@ Hostile data could arrive in a file someone sent you, or in storage.
   Types: the browser itself rejects HTML from a string", "the browser refuses to run code built
   from a string" and "untrusted profiles are normalised"; the linter and audit rules against
   `innerHTML`, `eval` and friends.
+
+### A header value is read off the screen
+
+- **Defence:** the value of a header whose name looks like a credential (`Authorization`,
+  `Cookie`, `Set-Cookie`, or a name with "auth", "token", "key", "secret" or "passw" in it) is
+  drawn as dots until its box has the keyboard (`looksLikeCredential()` in `lib/rules.js`, and a
+  style rule). Passphrase boxes show dots unless "Show" is pressed, and go back to dots when the
+  form is sent.
+- **Checked by:** tests "the value of a header that looks like a credential shows as dots" and
+  "...until its box is used".
+- **Limit:** this is against a glance, not against someone at your keyboard: clicking in the box
+  shows the value, and it can be copied either way.
+
+### Something is removed by mistake
+
+- **Defence:** removing a row or deleting a profile can be undone for a few seconds; what was
+  removed is kept in the page's memory for that time and nowhere else. Erasing everything, which
+  cannot be undone, works only after the word ERASE is typed.
+- **Checked by:** tests "a row is removed at once", '...and "Undo", here with Ctrl+Z, puts it
+  back where it was', '"Undo" puts the profile back where it was, selected' and "erasing does
+  nothing until the word ERASE is typed, exactly".
 
 ### The extension does more than change headers
 
@@ -157,7 +195,13 @@ These are real, and worth knowing before you rely on LibreHeaders.
 - **The vault is as strong as your passphrase.** Someone who has a copy of your browser profile
   can try passphrases without limit, at the cost of 600 000 hash computations per guess. A short
   or common passphrase will be found; several unrelated words will not. The extension asks for at
-  least 8 characters and cannot judge more than that.
+  least 8 characters and cannot judge more than that. It takes up to 1000 and says so when one is
+  longer, rather than cutting it short.
+- **The passphrase is normalised before the key is made.** The same passphrase can be typed as
+  different sequences of code points, depending on the keyboard and the system: an accented
+  letter as one character or as a letter and a combining accent, for instance. So that it opens
+  the vault either way, it is put in Unicode form NFKC first (`derive()` in `lib/vault.js`). The
+  cost is that passphrases which differ only in such forms count as the same one.
 - **Unlocked means readable in memory.** While the profiles are unlocked, the key, the profiles
   and the header rules are in the browser's memory. A program running as you, a debugger or a
   memory dump can read them, and the operating system may write memory to disk (swap,
@@ -177,9 +221,9 @@ These are real, and worth knowing before you rely on LibreHeaders.
   extension that can see requests) sees it too.
 - **A site says where a request goes, not who makes it.** If a profile adds an `Authorization`
   header for `api.example.com`, that header is attached to every request your browser makes to
-  `api.example.com`, including one triggered by an unrelated page you happen to have open. A
-  "From pages of" row closes that: only requests made by pages of the sites it names are changed.
-  What it does not close: a page of such a site that is itself made to ask (by a script injected
+  `api.example.com`, including one triggered by an unrelated page you happen to have open. An
+  "Only from pages of" row closes that: only requests made by pages of the sites it names are
+  changed. What it does not close: a page of such a site that is itself made to ask (by a script injected
   into it, for instance), and a link on such a page, which counts as that page asking. With such
   a row, an address you type or open from a bookmark is not changed either. Switch credential
   profiles off when you are not using them.
@@ -191,7 +235,7 @@ These are real, and worth knowing before you rely on LibreHeaders.
 - **Append counts matching rows.** Each URL pattern and each regular expression of a profile is a
   rule of its own, and so are all its domains together. If two of them match the same request, an
   Append is applied twice. The editor says so when a profile with an Append has several sites.
-- **"Try an address" is not the browser.** It follows the matching rules the browser documents,
+- **"Test an address" is not the browser.** It follows the matching rules the browser documents,
   and the tests compare it with the browser on a list of sites and requests, but only the browser
   decides. A regular expression written for the browser's engine (RE2) that the page's own engine
   cannot run is reported as "cannot tell".
@@ -201,6 +245,9 @@ These are real, and worth knowing before you rely on LibreHeaders.
 - **Broad host permission.** Access to all sites is needed for header rules to apply wherever you
   point them (see [PERMISSIONS.md](PERMISSIONS.md)). What keeps it in check is the content
   security policy and the pinned API list.
+- **Links leave the extension.** A link in "About" opens a page of this project on its host. That
+  host then sees what any site sees of a visitor; the link itself carries no referrer and nothing
+  from your profiles.
 - **Other extensions.** Another extension with header rules can change the same headers; which
   rule wins is decided by the browser.
 - **Out of scope:** malware or another person with access to your browser while it is unlocked,

@@ -69,6 +69,7 @@ import { narrows } from './model.js';
  * @property {number} changes  Header changes that can be applied.
  * @property {number} places  Conditions it applies under: one per usable site
  *   row (all domains count as one), one for "every site", none for nowhere.
+ * @property {number} sites  The site rows that work, each counted once.
  * @property {boolean} live  Its rules are installed.
  */
 
@@ -127,6 +128,17 @@ const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
 // Request headers that usually carry a credential.
 const SENSITIVE_NAME = /^(authorization|proxy-authorization|cookie)$|token|secret|api-?key|passw/i;
+// Headers of either direction whose value is better not left on the screen.
+const CREDENTIAL_NAME = /^(cookie|set-cookie)$|auth|token|key|secret|passw/i;
+
+/**
+ * @param {string} name  A header name, as typed.
+ * @returns {boolean}  True when its value is probably a credential, which
+ *   the editor then hides while nobody is typing in it.
+ */
+export function looksLikeCredential(name) {
+  return CREDENTIAL_NAME.test(name.trim());
+}
 
 /**
  * "https://Example.com/path" or "*.example.com" -> "example.com".
@@ -247,7 +259,8 @@ function collectHeaders(profile, section, problems) {
  * @param {Profile} profile
  * @param {RegexCheck} isRegexSupported
  * @param {Problem[]} problems
- * @returns {Promise<Condition[]>}
+ * @returns {Promise<{ conditions: Condition[], sites: number }>}  `sites` is how
+ *   many site rows are behind the conditions.
  */
 async function collectConditions(profile, isRegexSupported, problems) {
   /** @type {string[]} */
@@ -295,7 +308,8 @@ async function collectConditions(profile, isRegexSupported, problems) {
       }
     }
   }
-  if (brokenNarrowing) return [];
+  if (brokenNarrowing) return { conditions: [], sites: 0 };
+  const sites = conditions.length + new Set(domains).size;
   if (domains.length) {
     conditions.unshift({ requestDomains: [...new Set(domains)], resourceTypes: RESOURCE_TYPES });
   }
@@ -305,7 +319,7 @@ async function collectConditions(profile, isRegexSupported, problems) {
   const narrowing = {};
   if (excepted.length) narrowing.excludedRequestDomains = [...new Set(excepted)];
   if (from.length) narrowing.initiatorDomains = [...new Set(from)];
-  return conditions.map((condition) => ({ ...condition, ...narrowing }));
+  return { conditions: conditions.map((condition) => ({ ...condition, ...narrowing })), sites };
 }
 
 /**
@@ -327,10 +341,10 @@ export async function compileRules(state, isRegexSupported) {
   for (const [index, profile] of state.profiles.entries()) {
     const requestHeaders = collectHeaders(profile, 'requestHeaders', problems);
     const responseHeaders = collectHeaders(profile, 'responseHeaders', problems);
-    const conditions = await collectConditions(profile, isRegexSupported, problems);
+    const { conditions, sites } = await collectConditions(profile, isRegexSupported, problems);
     const changes = requestHeaders.length + responseHeaders.length;
     const live = !state.paused && profile.enabled && changes > 0 && conditions.length > 0;
-    outcomes.push({ id: profile.id, changes, places: conditions.length, live });
+    outcomes.push({ id: profile.id, changes, places: conditions.length, sites, live });
     if (!live) continue;
 
     /** @type {HeaderRule['action']} */
@@ -347,4 +361,75 @@ export async function compileRules(state, isRegexSupported) {
     applied += changes;
   }
   return { rules, problems, outcomes, applied };
+}
+
+/**
+ * Another profile that changes the same header as a row of this one.
+ *
+ * @typedef {object} Clash
+ * @property {string} other  The other profile's name.
+ * @property {'set' | 'append' | 'remove'} op  What the other profile does with the header.
+ * @property {boolean} wins  True when the other profile is higher in the list,
+ *   so its change is the one that counts where both apply.
+ */
+
+/**
+ * @param {HeaderRow} row
+ * @returns {string}  The header a row changes, in lower case; '' for a row
+ *   that is off or cannot be applied.
+ */
+function headerOf(row) {
+  const name = row.name.trim();
+  return row.enabled && HEADER_NAME.test(name) ? name.toLowerCase() : '';
+}
+
+/**
+ * Whether the browser drops `lower` because a rule of higher priority already
+ * did `upper` to the same header. Something can still be appended after a
+ * header was set or appended to; everything else is left out.
+ *
+ * @param {'set' | 'append' | 'remove'} upper
+ * @param {'set' | 'append' | 'remove'} lower
+ * @returns {boolean}
+ */
+function overrides(upper, lower) {
+  return !(lower === 'append' && upper !== 'remove');
+}
+
+/**
+ * The rows of a profile that another profile, also switched on and applied
+ * somewhere, changes too, so that only one of the two changes counts for a
+ * request both profiles cover. It cannot tell whether their sites overlap.
+ *
+ * @param {State} state
+ * @param {Profile} profile
+ * @param {readonly Outcome[]} outcomes  What compileRules() said of this state.
+ * @returns {Map<string, Clash>}  By row id. When a row loses to one profile
+ *   and wins over another, the one it loses to is given.
+ */
+export function clashes(state, profile, outcomes) {
+  /** @type {Map<string, Clash>} */
+  const found = new Map();
+  const index = state.profiles.indexOf(profile);
+  if (!profile.enabled || index < 0) return found;
+  const applied = new Set(outcomes.filter((item) => item.places > 0).map((item) => item.id));
+
+  for (const [at, other] of state.profiles.entries()) {
+    if (other === profile || !other.enabled || !applied.has(other.id)) continue;
+    for (const section of /** @type {const} */ (['requestHeaders', 'responseHeaders'])) {
+      for (const row of profile[section]) {
+        const header = headerOf(row);
+        const twin = header && other[section].find((item) => headerOf(item) === header);
+        if (!twin) continue;
+        const wins = at < index;
+        const dropped = wins ? overrides(twin.op, row.op) : overrides(row.op, twin.op);
+        const known = found.get(row.id);
+        // Profiles are visited from the top, so the first one found on each side is the nearest.
+        if (dropped && (!known || (wins && !known.wins))) {
+          found.set(row.id, { other: other.name, op: twin.op, wins });
+        }
+      }
+    }
+  }
+  return found;
 }

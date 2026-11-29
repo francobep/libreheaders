@@ -86,16 +86,9 @@ export const SITE_KINDS = ['domain', 'url', 'regex'];
 export const NARROW_KINDS = ['except', 'from'];
 /** @type {readonly FilterKind[]} */
 export const FILTER_KINDS = [...SITE_KINDS, ...NARROW_KINDS];
-export const COLORS = [
-  '#0f9d8a',
-  '#2f80ed',
-  '#e67e22',
-  '#9b51e0',
-  '#eb5757',
-  '#27ae60',
-  '#b8860b',
-  '#d6336c',
-];
+// Colours to tell profiles apart. None of them is the teal of the interface,
+// which means "on", nor a red, which means a problem.
+export const COLORS = ['#2f80ed', '#d97319', '#9b51e0', '#d6336c', '#b7850b', '#5b6c8a', '#8d6e63'];
 
 export const MAX_NAME = 60;
 export const MAX_HEADER_NAME = 256;

@@ -46,7 +46,8 @@ Lets an extension keep data in the browser profile.
 - **What this permission would also allow:** an extension with access to all sites can normally
   make requests to any of them. LibreHeaders cannot: its content security policy allows no
   connections at all, so the browser refuses any request from its pages or its service worker.
-  The tests attempt one from each and check that it is blocked.
+  The tests attempt one from each and check that it is blocked. (A link that you click is not a
+  request by the extension, and needs no permission; see "Links" below.)
 - **Not used for:** reading or changing pages. LibreHeaders has no content scripts and does not
   ask for the `scripting`, `tabs`, `webRequest`, `cookies`, `history` or `debugger` permissions.
   It cannot inject code into a page, read its content or observe requests, and it keeps no record
@@ -57,20 +58,31 @@ Lets an extension keep data in the browser profile.
 This is the complete list. It is the `chrome_api` entry of the policy in
 [`tools/audit.py`](../tools/audit.py).
 
-| API                                                                    | Where                  | Purpose                                                                                   |
-| ---------------------------------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------- |
-| `declarativeNetRequest.updateSessionRules`, `getSessionRules`          | service worker         | Replace the installed rules with those of the profiles that are on                        |
-| `declarativeNetRequest.isRegexSupported`                               | service worker, editor | Check a regular expression filter before using it                                         |
-| `storage.local.get`, `storage.local.set`, `storage.local.remove`       | all                    | The encrypted vault; `remove` erases it when the passphrase is forgotten                  |
-| `storage.session.get`, `storage.session.set`, `storage.session.remove` | all                    | In memory: the key, the readable profiles, the outcome of the last change; `remove` locks |
-| `storage.onChanged.addListener`                                        | service worker, editor | React to an edit, a lock or an unlock, from any window                                    |
-| `action.setBadgeText`, `setBadgeBackgroundColor`, `setTitle`           | service worker         | Toolbar badge: number of live header changes, "off" or "lock"                             |
-| `runtime.onInstalled`, `runtime.onStartup`                             | service worker         | Start locked: no rules, nothing in memory                                                 |
-| `runtime.openOptionsPage`                                              | popup                  | "Open in a tab"                                                                           |
-| `tabs.query`                                                           | popup                  | The address of the tab the popup is over: to offer its site, and to mark profiles         |
+| API                                                                    | Where                  | Purpose                                                                                                                           |
+| ---------------------------------------------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `declarativeNetRequest.updateSessionRules`, `getSessionRules`          | service worker         | Replace the installed rules with those of the profiles that are on                                                                |
+| `declarativeNetRequest.isRegexSupported`                               | service worker, editor | Check a regular expression filter before using it                                                                                 |
+| `storage.local.get`, `storage.local.set`, `storage.local.remove`       | all                    | The encrypted vault; `remove` erases it when the passphrase is forgotten                                                          |
+| `storage.session.get`, `storage.session.set`, `storage.session.remove` | all                    | In memory: the key, the readable profiles, the outcome of the last change, the popup's note that asks for "About"; `remove` locks |
+| `storage.onChanged.addListener`                                        | service worker, editor | React to an edit, a lock or an unlock, from any window                                                                            |
+| `action.setBadgeText`, `setBadgeBackgroundColor`, `setTitle`           | service worker         | Toolbar badge: number of live header changes, "off" or "lock"                                                                     |
+| `runtime.onInstalled`, `runtime.onStartup`                             | service worker         | Start locked: no rules, nothing in memory                                                                                         |
+| `runtime.openOptionsPage`                                              | popup                  | "Open in a tab", and "About"                                                                                                      |
+| `runtime.getManifest`                                                  | editor                 | The version number shown in "About" and at the bottom of the page                                                                 |
+| `tabs.query`                                                           | popup                  | The address of the tab the popup is over: to offer its site, and to mark profiles                                                 |
 
 There is no message passing between the parts of the extension: the editor writes to storage and
 the service worker reacts to the change.
+
+## Links
+
+The pages link to this project's own pages: the source, the documents, the list of issues. That
+needs no permission, and the content security policy does not govern it: a policy stops a page
+from fetching, not a person from following a link. So the links are pinned another way. Only
+`link()` in [`lib/dom.js`](../extension/lib/dom.js) can make one, it accepts `https://` addresses
+only, and every address is in [`lib/links.js`](../extension/lib/links.js); the `links` entry of
+the policy in [`tools/audit.py`](../tools/audit.py) holds the same list. A link opens in a new
+tab, sends no referrer, and is followed only when you click it.
 
 ## What the manifest does not contain
 

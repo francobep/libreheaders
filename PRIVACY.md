@@ -28,9 +28,16 @@ Removing the extension deletes all of it.
 
 ## What it sends
 
-Nothing. LibreHeaders makes no network request, and it is not able to: its content security
-policy allows no connections, so the browser itself blocks any attempt. The project's tests check
-this from the extension's page and from its service worker (see [docs/AUDIT.md](docs/AUDIT.md)).
+Nothing. LibreHeaders makes no network request, and its pages and its service worker are not
+able to: the content security policy allows no connections, so the browser itself blocks any
+attempt. The project's tests check this from the extension's page and from its service worker
+(see [docs/AUDIT.md](docs/AUDIT.md)).
+
+A content security policy does not stop a link from being followed. The "About" view and the
+line at the bottom of the editor link to this project's own pages: the source, the documents and
+the list of issues. A link is followed only when you click it, it opens in a new tab, and it
+carries nothing of yours. The audit holds the list of the addresses those links may lead to, and
+fails if the code contains another.
 
 The headers you configure are, of course, added to your own browser's requests to the sites
 your profiles are for. That is the purpose of the extension, and it is the browser that sends
