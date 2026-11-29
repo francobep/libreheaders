@@ -126,9 +126,9 @@ export const APPENDABLE_REQUEST_HEADERS = new Set([
 // RFC 9110 "token": the characters a header name may be made of.
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
-// Request headers that usually carry a credential.
-const SENSITIVE_NAME = /^(authorization|proxy-authorization|cookie)$|token|secret|api-?key|passw/i;
-// Headers of either direction whose value is better not left on the screen.
+// Headers that usually carry a credential. One list decides both what the
+// editor hides while nobody is typing in it and what it warns about when a
+// profile sends it to every site.
 const CREDENTIAL_NAME = /^(cookie|set-cookie)$|auth|token|key|secret|passw/i;
 
 /**
@@ -196,7 +196,7 @@ export function unfilteredSecrets(profile) {
   const names = [];
   for (const row of profile.requestHeaders) {
     const name = row.name.trim();
-    if (row.enabled && row.op !== 'remove' && SENSITIVE_NAME.test(name)) names.push(name);
+    if (row.enabled && row.op !== 'remove' && CREDENTIAL_NAME.test(name)) names.push(name);
   }
   return [...new Set(names)];
 }
@@ -375,12 +375,45 @@ export async function compileRules(state, isRegexSupported) {
 
 /**
  * @param {HeaderRow} row
+ * @param {ReadonlySet<string>} broken  Ids of the rows that are not applied.
  * @returns {string}  The header a row changes, in lower case; '' for a row
  *   that is off or cannot be applied.
  */
-function headerOf(row) {
+function headerOf(row, broken) {
   const name = row.name.trim();
-  return row.enabled && HEADER_NAME.test(name) ? name.toLowerCase() : '';
+  const counts = row.enabled && !broken.has(row.id) && HEADER_NAME.test(name);
+  return counts ? name.toLowerCase() : '';
+}
+
+/**
+ * @param {Profile} profile
+ * @returns {string[] | null}  The domains a profile is for, when it names
+ *   domains and nothing else; null when it is for every site or uses a URL
+ *   pattern or a regular expression, whose reach is not known here.
+ */
+function plainDomains(profile) {
+  if (profile.scope === 'all') return null;
+  const rows = siteRows(profile);
+  if (rows.some((row) => row.kind !== 'domain')) return null;
+  return rows.map((row) => normalizeDomain(row.value)).filter(Boolean);
+}
+
+/**
+ * Whether two profiles can cover the same request. It says no only when it
+ * is sure: both name plain domains, and none of one is the same as, or
+ * under, one of the other.
+ *
+ * @param {Profile} one
+ * @param {Profile} two
+ * @returns {boolean}
+ */
+function mayOverlap(one, two) {
+  const first = plainDomains(one);
+  const second = plainDomains(two);
+  if (!first || !second) return true;
+  /** @type {(a: string, b: string) => boolean} */
+  const under = (a, b) => a === b || a.endsWith(`.${b}`);
+  return first.some((a) => second.some((b) => under(a, b) || under(b, a)));
 }
 
 /**
@@ -397,29 +430,33 @@ function overrides(upper, lower) {
 }
 
 /**
- * The rows of a profile that another profile, also switched on and applied
- * somewhere, changes too, so that only one of the two changes counts for a
- * request both profiles cover. It cannot tell whether their sites overlap.
+ * The rows of a profile that another profile changes too, so that only one
+ * of the two changes counts for a request both profiles cover. Both profiles
+ * have to be switched on and applied somewhere, and both rows have to be
+ * rows the browser was given. Two profiles that name different domains
+ * never meet; beyond that it cannot tell whether their sites overlap.
  *
  * @param {State} state
  * @param {Profile} profile
  * @param {readonly Outcome[]} outcomes  What compileRules() said of this state.
+ * @param {ReadonlySet<string>} broken  Ids of the rows it left out.
  * @returns {Map<string, Clash>}  By row id. When a row loses to one profile
  *   and wins over another, the one it loses to is given.
  */
-export function clashes(state, profile, outcomes) {
+export function clashes(state, profile, outcomes, broken) {
   /** @type {Map<string, Clash>} */
   const found = new Map();
   const index = state.profiles.indexOf(profile);
-  if (!profile.enabled || index < 0) return found;
   const applied = new Set(outcomes.filter((item) => item.places > 0).map((item) => item.id));
+  if (!profile.enabled || index < 0 || !applied.has(profile.id)) return found;
 
   for (const [at, other] of state.profiles.entries()) {
     if (other === profile || !other.enabled || !applied.has(other.id)) continue;
+    if (!mayOverlap(profile, other)) continue;
     for (const section of /** @type {const} */ (['requestHeaders', 'responseHeaders'])) {
       for (const row of profile[section]) {
-        const header = headerOf(row);
-        const twin = header && other[section].find((item) => headerOf(item) === header);
+        const header = headerOf(row, broken);
+        const twin = header && other[section].find((item) => headerOf(item, broken) === header);
         if (!twin) continue;
         const wins = at < index;
         const dropped = wins ? overrides(twin.op, row.op) : overrides(row.op, twin.op);

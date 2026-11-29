@@ -28,10 +28,11 @@ Removing the extension deletes all of it.
 
 ## What it sends
 
-Nothing. LibreHeaders makes no network request, and its pages and its service worker are not
-able to: the content security policy allows no connections, so the browser itself blocks any
-attempt. The project's tests check this from the extension's page and from its service worker
-(see [docs/AUDIT.md](docs/AUDIT.md)).
+Nothing. LibreHeaders makes no network request. Its content security policy allows none, so the
+browser itself refuses any request from the extension's pages or its service worker; the
+project's tests check this from both (see [docs/AUDIT.md](docs/AUDIT.md)). That policy does not
+cover WebRTC or a page that the extension would open by itself: the code does neither, and the
+project's audit fails if either is added.
 
 A content security policy does not stop a link from being followed. The "About" view and the
 line at the bottom of the editor link to this project's own pages: the source, the documents and

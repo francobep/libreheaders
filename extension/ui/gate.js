@@ -16,6 +16,26 @@ import { MAX_PASSPHRASE, MIN_PASSPHRASE } from '../lib/vault.js';
 /** What has to be typed before everything can be erased. */
 const ERASE_WORD = 'ERASE';
 
+/**
+ * @param {string} typed
+ * @returns {boolean}  Whether it is the word that confirms erasing, in
+ *   capitals or not: the point is to have typed it, not how.
+ */
+function isEraseWord(typed) {
+  return typed.trim().toUpperCase() === ERASE_WORD;
+}
+
+/**
+ * What hides each passphrase that is on the screen now. A page that goes to
+ * the background hides them all.
+ *
+ * @type {Set<() => void>}
+ */
+const onScreen = new Set();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) for (const hide of [...onScreen]) hide();
+});
+
 // Said rather than cutting what was typed short: a passphrase that was
 // silently shortened would not be the one its owner remembers.
 const TOO_LONG = `That is too long: use at most ${MAX_PASSPHRASE} characters.`;
@@ -54,9 +74,12 @@ function passphraseField(id, label, autocomplete, describedBy) {
     'aria-describedby': describedBy,
   });
   let shown = false;
+  const hide = () => set(false);
   /** @param {boolean} next */
   const set = (next) => {
     shown = next;
+    if (shown) onScreen.add(hide);
+    else onScreen.delete(hide);
     // In this order, so that the box is never a text box that has not opted out.
     if (shown) input.autocomplete = 'off';
     input.type = shown ? 'text' : 'password';
@@ -80,28 +103,35 @@ function passphraseField(id, label, autocomplete, describedBy) {
     },
     icon('eye'),
   );
+  // A passphrase is on the screen only while its box is being typed in. (The
+  // button that shows it takes the keyboard for a moment and gives it back.)
+  input.addEventListener('blur', (event) => {
+    if (event.relatedTarget !== show) hide();
+  });
   const element = h(
     'div',
     { class: 'field' },
     h('label', null, h('span', { class: 'field-label' }, label), input),
     show,
   );
-  return { input, element, hide: () => set(false) };
+  return { input, element, hide };
 }
 
 /**
- * A line that appears while Caps Lock is on, for the boxes it is given.
+ * A line that appears while Caps Lock is on, for the boxes it is given. It
+ * is a status that is there all along and gets its words when they apply,
+ * which is what a screen reader reads out.
  *
  * @param {Field[]} fields
  */
 function capsNotice(fields) {
-  const notice = h('p', { class: 'hint caps', role: 'status', hidden: true }, 'Caps Lock is on.');
+  const notice = h('p', { class: 'hint caps', role: 'status' });
   /** @param {KeyboardEvent} event */
   const look = (event) => {
     // An event made by a script has no such method; a real key press does.
-    if (typeof event.getModifierState === 'function') {
-      notice.hidden = !event.getModifierState('CapsLock');
-    }
+    if (typeof event.getModifierState !== 'function') return;
+    const text = event.getModifierState('CapsLock') ? 'Caps Lock is on.' : '';
+    if (notice.textContent !== text) notice.textContent = text;
   };
   for (const { input } of fields) {
     input.addEventListener('keydown', look);
@@ -130,21 +160,32 @@ function passphraseProblem(first, second) {
  * @param {Field} second
  */
 function liveLine(first, second) {
-  const line = h('p', { class: 'hint live-line', role: 'status' });
+  // The count changes with every key and is only shown. The verdict is read
+  // out too, and it changes a few times at most.
+  const count = h('span');
+  const verdict = h('span', { role: 'status' });
+  const line = h('p', { class: 'hint live-line' }, count, verdict);
+  /**
+   * @param {string} counted
+   * @param {string} said
+   */
+  const show = (counted, said) => {
+    count.textContent = counted;
+    if (verdict.textContent !== said) verdict.textContent = said;
+    line.classList.toggle('good', said.endsWith('both match'));
+  };
   const update = () => {
     const length = first.input.value.length;
     if (!length && !second.input.value) {
-      line.textContent = `At least ${MIN_PASSPHRASE} characters. A few unrelated words work well.`;
+      show(`At least ${MIN_PASSPHRASE} characters. A few unrelated words work well.`, '');
       return;
     }
-    const count = `${length} character${length === 1 ? '' : 's'}`;
-    let verdict = 'both match';
-    if (length < MIN_PASSPHRASE) verdict = `use at least ${MIN_PASSPHRASE}`;
-    else if (length > MAX_PASSPHRASE) verdict = `use at most ${MAX_PASSPHRASE}`;
-    else if (!second.input.value) verdict = 'now type it again';
-    else if (first.input.value !== second.input.value) verdict = 'the two are different';
-    line.textContent = `${count} · ${verdict}`;
-    line.classList.toggle('good', verdict === 'both match');
+    let said = 'both match';
+    if (length < MIN_PASSPHRASE) said = `use at least ${MIN_PASSPHRASE}`;
+    else if (length > MAX_PASSPHRASE) said = `use at most ${MAX_PASSPHRASE}`;
+    else if (!second.input.value) said = 'now type it again';
+    else if (first.input.value !== second.input.value) said = 'the two are different';
+    show(`${length} character${length === 1 ? '' : 's'}`, ` · ${said}`);
   };
   first.input.addEventListener('input', update);
   second.input.addEventListener('input', update);
@@ -264,7 +305,7 @@ function forgotPanel() {
       id: 'erase',
       disabled: true,
       onclick: () => {
-        if (word.value.trim() !== ERASE_WORD) return;
+        if (!isEraseWord(word.value)) return;
         justErased = true;
         void eraseEverything();
       },
@@ -279,7 +320,7 @@ function forgotPanel() {
     spellcheck: false,
     'aria-describedby': 'forgot-why',
     oninput: () => {
-      erase.disabled = word.value.trim() !== ERASE_WORD;
+      erase.disabled = !isEraseWord(word.value);
     },
   });
   const panel = h(

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 The LibreHeaders authors
 //
 // Answers "would this profile apply to a request for this address?" for the
-// editor: the "Try an address" box, and the mark on profiles that concern the
+// editor: the "Test an address" box, and the mark on profiles that concern the
 // tab the popup was opened over.
 //
 // The browser is what decides for real requests. This file follows the
@@ -125,9 +125,12 @@ function siteMatches(row, url) {
  *
  * @param {Profile} profile
  * @param {URL} url
+ * @param {ReadonlySet<string>} [broken]  Ids of rows the browser was not
+ *   given because something is wrong with them. A site that only such a row
+ *   names is not covered.
  * @returns {Verdict}
  */
-export function profileApplies(profile, url) {
+export function profileApplies(profile, url, broken = new Set()) {
   const rows = usableFilters(profile);
   /** @type {string[]} */
   const from = [];
@@ -143,11 +146,19 @@ export function profileApplies(profile, url) {
   if (profile.scope === 'all') return { applies: true, why: 'everywhere', row: null, from };
 
   let unsure = false;
+  /** @type {FilterRow | null} */
+  let leftOut = null;
   for (const row of rows.filter((item) => !narrows(item.kind))) {
     const matched = siteMatches(row, url);
-    if (matched) return { applies: true, why: 'site', row: row.id, from };
-    if (matched === null) unsure = true;
+    if (broken.has(row.id)) {
+      if (matched) leftOut ??= row;
+    } else if (matched) {
+      return { applies: true, why: 'site', row: row.id, from };
+    } else if (matched === null) {
+      unsure = true;
+    }
   }
+  if (leftOut) return { applies: false, why: 'broken', row: leftOut.id, from };
   return { applies: false, why: unsure ? 'unsure' : 'none', row: null, from };
 }
 

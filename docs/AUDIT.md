@@ -65,15 +65,27 @@ grep -rnE "chrome\.[a-zA-Z.]+" extension/ -o | sort | uniq -c   # the API surfac
 grep -n "content_security_policy" -A2 extension/manifest.json
 ```
 
+### Does the audit catch what it says?
+
+[`tests/audit_catches.py`](../tests/audit_catches.py) answers that. It copies the project, makes
+one forbidden change at a time (a WebRTC connection, a link under another name, a click on a
+link, the extension API reached through an alias, one more permission, and some thirty others),
+and expects the audit to fail every time. CI runs it on every change, so a hole in the audit is
+itself a failure.
+
 ## 4. Things you should not find
 
 `tools/audit.py` fails on any of these, and the linter (`eslint.config.js`) has matching rules:
 
 - `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`
-- `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `sendBeacon`
+- `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `sendBeacon`, `RTCPeerConnection`
 - a link to an address that is not in the policy's list, a call of `link()` with anything but one
   of `LINKS`, or another way to leave a page: an assignment to `href`, `window.open`, a change of
-  `location`
+  `location`; `link()` or the list of addresses under another name; a click made by the code
+  anywhere but in the three places the policy lists (the file picker, a download, "Undo")
+- the extension API written any other way than `chrome.name` (an alias, a computed name), which
+  would hide a call from the list of APIs
+- a browser API in the policy that [PERMISSIONS.md](PERMISSIONS.md) does not list, or the reverse
 - `chrome.webRequest`, `chrome.scripting`, `chrome.cookies`, or any use of `chrome.tabs` other
   than the one `tabs.query` in `ui/editor.js`
 - `chrome.storage.sync`, `localStorage`, `document.cookie`

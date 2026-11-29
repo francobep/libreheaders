@@ -27,6 +27,17 @@ body.popup.gated {
   width: 380px;
 }
 
+/* Given less room than it asked for, it takes what it was given (see fitPopup()). */
+body.popup.short:not(.gated) {
+  height: 100vh;
+}
+
+/* Nothing to say: nothing to show. */
+#toast:empty,
+.caps:empty {
+  display: none;
+}
+
 body.popup .topbar,
 body.popup #app,
 body.popup .foot {
@@ -237,9 +248,9 @@ body.popup .detail {
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
-/* Paused: the switches still say which profiles would be on. */
-#profiles.paused .switch {
-  opacity: 0.55;
+/* Paused: the switches still say which profiles would be on, and still work. */
+#profiles.paused .switch:checked {
+  background: var(--muted);
 }
 
 button.profile-pick {
@@ -567,6 +578,27 @@ input.secret:not(:focus) {
   margin-top: -6px;
 }
 
+/* The line under a list that says what the list rests on. */
+.about .card .hint {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+/* The two lists side by side end on the same line. */
+.about .pair .card {
+  display: flex;
+  flex-direction: column;
+}
+
+.about .pair .card ul {
+  margin-bottom: 12px;
+}
+
+.about .pair .card .hint {
+  margin-top: auto;
+}
+
 .facts {
   display: grid;
   gap: 8px;
@@ -604,6 +636,11 @@ body.popup .gate {
   margin: 0;
   padding: 6px 2px;
   border: 0;
+}
+
+/* The popup has a height to keep to: the mark at the top is the first to go. */
+body.popup .gate-badge {
+  display: none;
 }
 
 .gate-badge {
@@ -710,7 +747,7 @@ form.passphrase .problem:empty {
 
 /* ---- narrow windows: one column ---- */
 
-@media (max-width: 640px) {
+@media (max-width: 860px) {
   .topbar {
     flex-wrap: wrap;
   }
@@ -722,7 +759,9 @@ form.passphrase .problem:empty {
   body.tab .layout {
     grid-template-columns: minmax(0, 1fr);
   }
+}
 
+@media (max-width: 640px) {
   body.tab .row,
   body.tab .row.site {
     grid-template-columns: 20px minmax(0, 1fr) 32px;

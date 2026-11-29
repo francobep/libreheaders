@@ -83,8 +83,9 @@ POLICY = {
         "https://github.com/francobep/libreheaders/graphs/contributors",
         "https://github.com/francobep/libreheaders/issues",
     ],
-    # Where the code itself clicks something, and how many times: the file picker
-    # and the download of a file it has just made. No code clicks a link.
+    # Where the code itself clicks something, and how many times: the download of
+    # a file it has just made (lib/dom.js), the file picker and "Undo" on Ctrl+Z
+    # (ui/editor.js). No code clicks a link.
     "clicks": {"lib/dom.js": 1, "ui/editor.js": 2},
     # Files allowed to make a network request: none. The content security
     # policy above has no connect-src, so the browser would refuse one anyway.
@@ -330,8 +331,7 @@ def audit_javascript() -> None:
     renamed = [
         name
         for name, text in code.items()
-        if name != "lib/links.js"
-        and re.search(LINK_BY_ANOTHER_NAME, re.sub(IMPORT_LIST, plain_names, text), re.M)
+        if name != "lib/links.js" and re.search(LINK_BY_ANOTHER_NAME, re.sub(IMPORT_LIST, plain_names, text), re.M)
     ]
     check("link() and the list of addresses go by no other name", not renamed, renamed)
 

@@ -102,9 +102,6 @@ const foot = $('#foot');
 const toast = $('#toast');
 const live = $('#live');
 
-/** How long "Undo" stays on offer. */
-const UNDO_MS = 8000;
-
 /** @type {'open' | 'locked' | 'setup'} */
 let view = 'locked';
 /**
@@ -118,7 +115,16 @@ let started = false; // true once the page has drawn itself for the first time
 let state = normalizeState(null); // replaced by refresh() before the editor is drawn
 let writtenJson = ''; // canonical form of what we last read from or wrote to storage
 let saveTimer = 0;
-let undoTimer = 0;
+// True from an edit until the service worker reports that it wrote it to disk.
+let unsaved = false;
+let wroteAt = 0; // when the last edit was handed to the service worker
+/**
+ * What "Undo" puts back, oldest first. Kept in memory only, and dropped at
+ * the next edit, on "Dismiss" and when the profiles are locked.
+ *
+ * @type {(() => void)[]}
+ */
+let removed = [];
 let validateRun = 0;
 let refreshRun = 0;
 /** @type {ApplyStatus | null} */
@@ -173,6 +179,7 @@ const powerInput = h('input', {
   type: 'checkbox',
   class: 'switch',
   id: 'enabled',
+  title: 'Off pauses every profile',
   onchange: (event) => {
     state.paused = !event.currentTarget.checked;
     changed(true);
@@ -191,12 +198,24 @@ const isRegexSupported = (options) => chrome.declarativeNetRequest.isRegexSuppor
  */
 function readStatus(value) {
   if (!isObject(value)) return null;
-  const { error, saveError } = value;
+  const { error, saveError, at } = value;
+  // It is about what is on screen unless an edit was handed over after it.
+  if (typeof at === 'number' && at >= wroteAt) unsaved = false;
   return {
     ok: value.ok === true,
     error: typeof error === 'string' ? error : '',
     saveError: typeof saveError === 'string' ? saveError : '',
   };
+}
+
+/**
+ * What keeps every profile from being applied, if anything.
+ *
+ * @returns {import('./words.js').Stopped}
+ */
+function stopped() {
+  if (state.paused) return 'paused';
+  return applyStatus && !applyStatus.ok ? 'refused' : '';
 }
 
 /**
@@ -220,9 +239,10 @@ function announce(text) {
 
 // ------------------------------------------------------------------- saving
 
-/** Says that what is on screen is on disk, when it is. */
+/** Says that what is on screen is on disk, once it is and not before. */
 function showSaved() {
-  setText(saved, applyStatus && !applyStatus.saveError ? 'Saved, encrypted' : '');
+  const done = !unsaved && !saveTimer && applyStatus && !applyStatus.saveError;
+  setText(saved, done ? 'Saved, encrypted' : '');
 }
 
 function flush() {
@@ -231,10 +251,12 @@ function flush() {
   if (view !== 'open') return;
   const json = canonical(state);
   if (json === writtenJson) {
+    unsaved = false; // the edit was taken back before it was written
     showSaved();
     return;
   }
   writtenJson = json;
+  wroteAt = Date.now();
   void writeState(state);
 }
 
@@ -249,9 +271,13 @@ function setMessage(value) {
  * Call after every edit.
  *
  * @param {boolean} [redraw]  Rebuild the page (rows added, profile switched...).
+ * @param {boolean} [removal]  The edit took something out, which "Undo" can
+ *   put back. Any other edit ends that offer.
  */
-function changed(redraw = false) {
+function changed(redraw = false, removal = false) {
   setMessage('');
+  if (!removal) hideToast();
+  unsaved = true;
   setText(saved, '');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flush, 150);
@@ -262,43 +288,54 @@ function changed(redraw = false) {
 // --------------------------------------------------------------------- undo
 
 function hideToast() {
-  clearTimeout(undoTimer);
-  toast.hidden = true;
+  removed = [];
+  // Emptied, not hidden: it is a status, and what a screen reader reads is its text.
   toast.replaceChildren();
 }
 
 /**
- * Says what was just removed and offers to put it back. What was removed is
- * kept by `undo`, in memory, until the offer goes away.
+ * Says what was just removed and offers to put it back. It stays until the
+ * next edit or until it is dismissed; there is no clock to beat. Several
+ * removals in a row are taken back together, the last one first.
  *
  * @param {string} text
  * @param {() => void} undo
  */
 function offerUndo(text, undo) {
-  clearTimeout(undoTimer);
+  removed.push(undo);
+  const many = removed.length > 1;
   const button = h(
     'button',
     {
       type: 'button',
       id: 'undo',
-      title: 'Ctrl+Z',
       onclick: () => {
+        const back = removed.reverse();
         hideToast();
-        undo();
+        for (const put of back) put();
       },
     },
-    'Undo',
+    many ? 'Undo all (Ctrl+Z)' : 'Undo (Ctrl+Z)',
   );
-  toast.replaceChildren(h('span', null, text), button);
-  toast.hidden = false;
-  const wait = () => {
-    undoTimer = setTimeout(() => {
-      // Not while the pointer or the keyboard is on it.
-      if (toast.matches(':hover, :focus-within')) wait();
-      else hideToast();
-    }, UNDO_MS);
-  };
-  wait();
+  const dismiss = h(
+    'button',
+    { type: 'button', class: 'icon', id: 'dismiss', title: 'Dismiss', 'aria-label': 'Dismiss' },
+    icon('close'),
+  );
+  dismiss.addEventListener('click', hideToast);
+  const said = many ? `${removed.length} things removed.` : text;
+  toast.replaceChildren(h('span', null, said), button, dismiss);
+}
+
+/**
+ * Whether a click should be left alone because it is the second half of a
+ * double click: what was under the pointer a moment ago is gone, and
+ * something else that can be removed has taken its place.
+ *
+ * @param {MouseEvent} event
+ */
+function isSecondClick(event) {
+  return event.detail > 1;
 }
 
 // -------------------------------------------------------------- what to say
@@ -346,7 +383,9 @@ async function validate() {
 
   const profile = selectedProfile(state);
   const byRow = new Map(problems.map((problem) => [problem.id, problem.message]));
-  const clash = clashes(state, profile, outcomes);
+  const leftOut = new Set(byRow.keys());
+  const clash = clashes(state, profile, outcomes, leftOut);
+  const halted = stopped();
   /** @type {string[]} */
   const fresh = [];
   for (const [id, parts] of rowElements) {
@@ -374,27 +413,29 @@ async function validate() {
     parts.here.hidden = !(tabUrl && concernsPage(item, tabUrl));
   }
 
-  const running = outcomes.filter((outcome) => outcome.live).length;
+  // When the browser refused the rules, none of them is in place.
+  const inPlace = halted === 'refused' ? [] : outcomes;
+  const running = inPlace.filter((outcome) => outcome.live).length;
   let pill = 'No headers are being changed';
   let tone = '';
   if (state.paused) {
     pill = 'Paused';
     tone = ' warn';
-  } else if (applied) {
+  } else if (applied && running) {
     pill = `Changing ${plural(applied, 'header')} · ${plural(running, 'profile')} on`;
     tone = ' accent';
   }
   setText(summary, pill);
   summary.className = `tag${tone}`;
-  setText(tabLine, tabUrl ? tabLineText(state, outcomes, tabUrl) : '');
+  setText(tabLine, tabUrl ? tabLineText(state, inPlace, tabUrl) : '');
   tabLine.hidden = !tabUrl;
 
   const outcome = outcomes.find((item) => item.id === profile.id);
   const broken = problems.some(
     (problem) => problem.profileId === profile.id && problem.section === 'filters',
   );
-  setText(profileStatus, statusText(profile, outcome, broken, state.paused));
-  refreshApplies(profile, outcome);
+  setText(profileStatus, statusText(profile, outcome, broken, halted));
+  refreshApplies(profile, outcome, leftOut);
 }
 
 /**
@@ -402,8 +443,9 @@ async function validate() {
  *
  * @param {Profile} profile
  * @param {Outcome | undefined} outcome
+ * @param {ReadonlySet<string>} leftOut  Ids of the rows that are not applied.
  */
-function refreshApplies(profile, outcome) {
+function refreshApplies(profile, outcome, leftOut) {
   const warning = secretWarning(profile);
   setText(secretText, warning);
   secretNote.hidden = !warning;
@@ -423,7 +465,7 @@ function refreshApplies(profile, outcome) {
   const appendNote = /** @type {HTMLElement | null} */ (app.querySelector('#append-note'));
   if (appendNote) appendNote.hidden = !appends || siteRows(profile).length < 2;
 
-  const answer = tryAddress(profile, outcome, tryText, state.paused);
+  const answer = tryAddress(profile, outcome, tryText, stopped(), leftOut);
   setText(tryResult, answer.text);
   tryResult.className = `try-result ${answer.verdict}`;
   for (const [id, { row }] of rowElements) row.classList.toggle('matched', id === answer.row);
@@ -432,26 +474,25 @@ function refreshApplies(profile, outcome) {
 // ----------------------------------------------------------------- the rows
 
 /**
- * Takes a row out, moves the keyboard to its neighbour and offers "Undo".
+ * Takes a row out and offers "Undo". The keyboard goes to the "Add" button
+ * of the list, not to the next row's "Remove": a key held down, or a second
+ * click, must not take the next row with it.
  *
  * @param {Section} key
  * @param {string} rowId
+ * @param {string} named  What the row is called in the offer to undo; '' for
+ *   its place in the list.
  * @param {() => (() => void)} take  Removes the row from its profile and
  *   returns what puts it back.
  */
-function removeRow(key, rowId, take) {
+function removeRow(key, rowId, named, take) {
   const parts = rowElements.get(rowId);
   if (!parts) return;
-  // A row's neighbours in its list are rows too.
-  const beside = parts.row.nextElementSibling ?? parts.row.previousElementSibling;
-  const besideId = beside instanceof HTMLElement ? beside.dataset.id : undefined;
   const putBack = take();
-  changed(true);
-  const next = besideId
-    ? app.querySelector(`[data-id="${besideId}"] .remove`)
-    : app.querySelector(`[data-section="${key}"] .add`);
+  changed(true, true);
+  const next = app.querySelector(`[data-section="${key}"] .add`);
   if (next instanceof HTMLElement) next.focus();
-  offerUndo(`${parts.label} removed.`, putBack);
+  offerUndo(`${named || parts.label} removed.`, putBack);
 }
 
 /**
@@ -563,8 +604,11 @@ function headerRow(profile, key, row, number) {
         class: 'icon quiet remove',
         title: 'Remove',
         'aria-label': `${label}: remove`,
-        onclick: () => {
-          removeRow(key, row.id, () => {
+        onclick: (event) => {
+          if (isSecondClick(event)) return;
+          // The name of a header is not a secret; its value never goes in here.
+          const name = row.name.trim();
+          removeRow(key, row.id, name && `Header "${name}"`, () => {
             const at = profile[key].indexOf(row);
             profile[key] = profile[key].filter((item) => item !== row);
             return () => restoreRow(profile.id, row.id, (owner) => owner[key].splice(at, 0, row));
@@ -653,8 +697,10 @@ function siteRow(profile, row, number, hint) {
         class: 'icon quiet remove',
         title: 'Remove',
         'aria-label': `${label}: remove`,
-        onclick: () => {
-          removeRow('filters', row.id, () => {
+        onclick: (event) => {
+          if (isSecondClick(event)) return;
+          const site = row.value.trim();
+          removeRow('filters', row.id, site && `"${site}"`, () => {
             const at = profile.filters.indexOf(row);
             profile.filters = profile.filters.filter((item) => item !== row);
             return () => {
@@ -784,7 +830,7 @@ function appliesBlock(profile) {
           class: 'segmented',
           role: 'group',
           'aria-label': 'Where this profile applies',
-          dataset: { id: 'scope' },
+          dataset: { part: 'scope' },
         },
         scopeButton(profile, 'sites', 'Only these sites'),
         scopeButton(profile, 'all', 'Every site'),
@@ -1000,7 +1046,7 @@ function deleteProfile(profile) {
   const at = state.profiles.indexOf(profile);
   state.profiles = state.profiles.filter((item) => item !== profile);
   state.selectedId = state.profiles[Math.max(0, at - 1)].id;
-  changed(true);
+  changed(true, true);
   focusSelected();
   offerUndo(`Profile "${profile.name || 'Unnamed'}" deleted.`, () => {
     if (view !== 'open' || state.profiles.some((item) => item.id === profile.id)) return;
@@ -1032,6 +1078,9 @@ function moveButton(profile, by) {
         state.profiles.splice(from, 1);
         state.profiles.splice(to, 0, profile);
         changed(true);
+        // At the end of the list this button is switched off: the other one takes over.
+        const still = app.querySelector(`#move-${direction}:enabled, [id^="move-"]:enabled`);
+        if (still instanceof HTMLElement) still.focus();
       },
     },
     icon(direction),
@@ -1068,7 +1117,7 @@ function detailHead(profile) {
   const last = state.profiles.length < 2;
   return h(
     'div',
-    { class: 'detail-head', dataset: { id: 'head' } },
+    { class: 'detail-head', dataset: { part: 'head' } },
     h('input', {
       type: 'color',
       class: 'color',
@@ -1125,7 +1174,9 @@ function detailHead(profile) {
           id: 'delete-profile',
           disabled: last,
           title: last ? 'The last profile cannot be deleted' : '',
-          onclick: () => deleteProfile(profile),
+          onclick: (event) => {
+            if (!isSecondClick(event)) deleteProfile(profile);
+          },
         },
         icon('trash'),
         'Delete',
@@ -1230,7 +1281,6 @@ function syncBanner() {
 /** Brings the switch at the top in line with the profiles. */
 function syncTools() {
   powerInput.checked = !state.paused;
-  setText(powerText, state.paused ? 'Paused' : 'Active');
 }
 
 /**
@@ -1262,7 +1312,7 @@ function viewNav() {
   }
   return h(
     'nav',
-    { class: 'views', 'aria-label': 'Views', dataset: { id: 'views' } },
+    { class: 'views', 'aria-label': 'Views', dataset: { part: 'views' } },
     items.map(([name, label]) =>
       h(
         'button',
@@ -1359,14 +1409,17 @@ function drawFoot() {
  * Says which control has the keyboard, so that it can have it again after
  * the page is rebuilt: the row or list entry it is in, and its place there.
  *
- * @returns {{ id: string, index: number } | null}
+ * @returns {{ path: string, index: number } | null}
  */
 function focusedControl() {
   const active = document.activeElement;
-  const holder = /** @type {HTMLElement | null | undefined} */ (active?.closest('[data-id]'));
-  const id = holder?.dataset.id;
-  if (!active || !holder || !id) return null;
-  return { id, index: [...holder.querySelectorAll('input, select, button')].indexOf(active) };
+  const holder = active?.closest('[data-id], [data-part]');
+  if (!active || !(holder instanceof HTMLElement)) return null;
+  // A profile or a row is found by its id, a part of the page by its name:
+  // an id that came in with an imported file can then never be taken for one.
+  const { id, part } = holder.dataset;
+  const path = id ? `[data-id="${CSS.escape(id)}"]` : `[data-part="${part}"]`;
+  return { path, index: [...holder.querySelectorAll('input, select, button')].indexOf(active) };
 }
 
 /** Redraws what depends on the profiles, in the view that is shown. */
@@ -1405,11 +1458,24 @@ function render() {
   }
 
   if (focused) {
-    const holder = document.querySelector(`[data-id="${focused.id}"]`);
+    const holder = document.querySelector(focused.path);
     const again = holder?.querySelectorAll('input, select, button')[focused.index];
     /** @type {HTMLElement | undefined} */ (again)?.focus();
   }
   void validate();
+}
+
+/**
+ * The popup asks for a height, and a small screen or a zoomed browser gives
+ * it less. It then takes the height it was given, so that its two panes
+ * scroll and the page around them does not.
+ */
+function fitPopup() {
+  if (!isPopup) return;
+  document.body.classList.remove('short');
+  requestAnimationFrame(() => {
+    document.body.classList.toggle('short', innerHeight < document.body.offsetHeight);
+  });
 }
 
 /** Draws the whole page: the bars, and the view that the stored data calls for. */
@@ -1433,6 +1499,7 @@ function draw() {
     app.replaceChildren(...flatten([heading, bannerBox, isPopup && tabLine, layoutBox]));
   }
   render();
+  fitPopup();
 }
 
 // ------------------------------------------------------------ import / export
@@ -1543,6 +1610,8 @@ async function refresh() {
   tabUrl = null;
   tryText = '';
   bannerText = '';
+  message = '';
+  unsaved = false;
   rowElements.clear();
   profileElements.clear();
   spoken.clear();
@@ -1558,9 +1627,14 @@ async function refresh() {
   started = true;
 }
 
-/** Shows "About" when the popup asked for it. Only the tab has that view. */
+/**
+ * Shows "About" when the popup asked for it. Only the tab has that view, and
+ * only the tab the browser brought to the front follows: one left open in
+ * the background keeps what it shows, and anything half typed in it.
+ */
 async function followIntent() {
-  if (!isPopup && (await takeIntent())) show('about');
+  if (isPopup || document.hidden) return;
+  if (await takeIntent()) show('about');
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -1569,6 +1643,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
     applyStatus = readStatus(changes.applyStatus.newValue);
     syncBanner();
     if (!saveTimer) showSaved();
+    // What is live depends on whether the browser took the rules.
+    void validate();
   }
   if (area === 'session' && changes.unlocked) {
     // Locked or unlocked, from here or from another window. A change of
@@ -1594,12 +1670,22 @@ chrome.storage.onChanged.addListener((changes, area) => {
 addEventListener('pagehide', flush);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) flush();
+  else void followIntent();
 });
 document.addEventListener('keydown', (event) => {
-  // Ctrl+Z takes back a removal while "Undo" is on offer, unless a text box
-  // has the keyboard: there the keys undo typing, as they always do.
-  const typing = event.target instanceof HTMLInputElement && event.target.type === 'text';
-  if (event.key !== 'z' || !(event.ctrlKey || event.metaKey) || typing || toast.hidden) return;
+  const { target } = event;
+  // A key held down on "Remove" or "Delete" acts once, not once per repeat.
+  if (event.repeat && target instanceof Element && target.closest('.remove, #delete-profile')) {
+    event.preventDefault();
+    return;
+  }
+  // Ctrl+Z takes back a removal while "Undo" is on offer, unless a box that
+  // is typed in has the keyboard: there the keys undo typing, as they always do.
+  const typing =
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLInputElement && target.type !== 'checkbox');
+  const asked = event.key.toLowerCase() === 'z' && (event.ctrlKey || event.metaKey);
+  if (!asked || typing) return;
   const undo = toast.querySelector('#undo');
   if (!(undo instanceof HTMLElement)) return;
   event.preventDefault();

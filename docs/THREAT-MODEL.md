@@ -64,22 +64,31 @@ A stolen or shared computer, a backup, a disk image, another program that reads 
 ### Your header values are sent to someone
 
 - **Defences:**
-  - The extension's pages and its service worker cannot connect to anything. The content security
+  - The extension's pages and its service worker cannot make a request. The content security
     policy contains no `connect-src`, so under `default-src 'none'` the browser refuses every
     `fetch`, `XMLHttpRequest` and `WebSocket` from them, and loads no image, style or script from
-    outside the package. This is enforced by the browser, not by the absence of code. Nothing is
-    ever written to synced storage.
-  - A content security policy does not stop navigation, so links are the one way out, and they
-    are pinned. Only `link()` in [`lib/dom.js`](../extension/lib/dom.js) can make one; it accepts
-    `https://` addresses only, opens them in a new tab and sends no referrer. Every address is in
-    [`lib/links.js`](../extension/lib/links.js), all of them pages of this project, and the audit
-    holds the same list. A link is followed when a person clicks it; nothing in the code clicks,
-    opens a window or changes the address of a page.
+    outside the package. This part is enforced by the browser, not by the absence of code.
+    Nothing is ever written to synced storage.
+  - A content security policy does not cover WebRTC: a page of an extension can open such a
+    connection, and there is no setting by which an extension can forbid it to itself. Here the
+    defence is the code alone. Nothing in LibreHeaders uses WebRTC, and the audit and the linter
+    fail if anything does.
+  - A content security policy does not stop navigation either, so links are the one way out,
+    and they are pinned. Only `link()` in [`lib/dom.js`](../extension/lib/dom.js) can make one;
+    it accepts `https://` addresses only, opens them in a new tab and sends no referrer. Every
+    address is in [`lib/links.js`](../extension/lib/links.js), all of them pages of this
+    project, and the audit holds the same list. A link is followed when a person clicks it. The
+    code itself clicks in three places, none of them a link (the file picker, the download of
+    an exported file, and "Undo" on Ctrl+Z); the audit holds that count, and fails if the code
+    clicks anywhere else, opens a window or changes the address of a page.
 - **Checked by:** tests "the extension's pages cannot make network requests", "the service
   worker cannot make network requests" and "every link in the pages is https, opens in a new tab,
   tells the site nothing, and is on the list"; the audit (content security policy, no `fetch`
-  anywhere, "the pages link only to the addresses in the policy", "every link out of the
-  extension is one of those", "only the DOM builder can make a link or open a window").
+  anywhere, no WebRTC, "the pages link only to the addresses in the policy", "every link out of
+  the extension is one of those", "only the DOM builder can make a link or open a window", "the
+  code clicks nothing but what the policy lists", "link() and the list of addresses go by no
+  other name"); and `tests/audit_catches.py`, which plants each forbidden thing in a copy of the
+  project and checks that the audit fails.
 
 ### The extension watches your traffic
 
@@ -160,12 +169,16 @@ Hostile data could arrive in a file someone sent you, or in storage.
 
 ### Something is removed by mistake
 
-- **Defence:** removing a row or deleting a profile can be undone for a few seconds; what was
-  removed is kept in the page's memory for that time and nowhere else. Erasing everything, which
-  cannot be undone, works only after the word ERASE is typed.
+- **Defence:** removing a row or deleting a profile can be undone until the next edit; several
+  removals in a row are taken back together, and what was removed is kept in the page's memory
+  for that time and nowhere else. The second half of a double click, and a key held down, remove
+  nothing more. Erasing everything, which cannot be undone, works only after the word ERASE is
+  typed.
 - **Checked by:** tests "a row is removed at once", '...and "Undo", here with Ctrl+Z, puts it
-  back where it was', '"Undo" puts the profile back where it was, selected' and "erasing does
-  nothing until the word ERASE is typed, exactly".
+  back where it was', "two rows removed one after the other are offered back as one", "the
+  second half of a double click removes nothing more, nor does a key held down", '"Undo" puts
+  the profile back where it was, selected' and "erasing does nothing until the word ERASE is
+  typed".
 
 ### The extension does more than change headers
 

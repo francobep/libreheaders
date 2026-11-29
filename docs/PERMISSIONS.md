@@ -78,7 +78,8 @@ the service worker reacts to the change.
 
 The pages link to this project's own pages: the source, the documents, the list of issues. That
 needs no permission, and the content security policy does not govern it: a policy stops a page
-from fetching, not a person from following a link. So the links are pinned another way. Only
+from fetching, not a person from following a link. (It does not govern WebRTC either, which the
+code does not use and the audit forbids.) So the links are pinned another way. Only
 `link()` in [`lib/dom.js`](../extension/lib/dom.js) can make one, it accepts `https://` addresses
 only, and every address is in [`lib/links.js`](../extension/lib/links.js); the `links` entry of
 the policy in [`tools/audit.py`](../tools/audit.py) holds the same list. A link opens in a new

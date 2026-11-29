@@ -686,7 +686,8 @@ button.chip .dot {
   color: var(--accent);
 }
 
-.links a .icon:last-child {
+/* (link() adds unseen words after it, so it is the last picture, not the last child.) */
+.links a .icon:last-of-type {
   margin-left: auto;
   color: var(--faint);
 }

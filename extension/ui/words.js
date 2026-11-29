@@ -99,6 +99,13 @@ export const NAME_SUGGESTIONS = {
 };
 
 /**
+ * What keeps every profile from being applied, if anything: the switch at the
+ * top, or the browser having refused the whole set of rules.
+ *
+ * @typedef {'' | 'paused' | 'refused'} Stopped
+ */
+
+/**
  * @param {number} count
  * @param {string} noun
  * @returns {string}  "1 site", "3 sites".
@@ -113,9 +120,9 @@ export function plural(count, noun) {
  * @param {Profile} profile
  * @param {Outcome | undefined} outcome
  * @param {boolean} flagged  One of its "Applies to" rows has a problem.
- * @param {boolean} paused  Every profile is paused.
+ * @param {Stopped} stopped  What keeps every profile from being applied.
  */
-export function statusText(profile, outcome, flagged, paused) {
+export function statusText(profile, outcome, flagged, stopped) {
   if (!outcome) return '';
   if (!profile.enabled) return 'Off: this profile changes nothing.';
   if (!outcome.places) {
@@ -126,7 +133,9 @@ export function statusText(profile, outcome, flagged, paused) {
   if (!outcome.changes) return 'On, but it has no header to change yet.';
   const where = profile.scope === 'all' ? 'every site' : plural(outcome.sites, 'site');
   const what = plural(outcome.changes, 'header');
-  return paused ? `Paused: would change ${what} on ${where}.` : `On: changes ${what} on ${where}.`;
+  if (stopped === 'refused') return 'Not applied: the browser refused the rules, as said above.';
+  if (stopped === 'paused') return `Paused: would change ${what} on ${where}.`;
+  return `On: changes ${what} on ${where}.`;
 }
 
 /**
@@ -165,13 +174,14 @@ export function clashText(clash) {
  * @param {string} match  Why it is covered, as the middle of a sentence.
  * @param {string} who  How the rest of that sentence refers to the profile.
  * @param {Verdict} result
- * @param {boolean} paused
+ * @param {Stopped} stopped
  * @returns {Answer}
  */
-function coveredAnswer(profile, outcome, match, who, result, paused) {
+function coveredAnswer(profile, outcome, match, who, result, stopped) {
   let held = '';
   if (!profile.enabled) held = `but ${who} is off, so nothing is changed`;
-  else if (paused) held = 'but everything is paused, so nothing is changed';
+  else if (stopped === 'paused') held = 'but everything is paused, so nothing is changed';
+  else if (stopped === 'refused') held = 'but the browser refused the rules, so nothing is changed';
   else if (!outcome?.changes) held = `but ${who} has no header to change yet`;
   if (held) {
     const sentence = match[0].toUpperCase() + match.slice(1);
@@ -188,32 +198,35 @@ function coveredAnswer(profile, outcome, match, who, result, paused) {
  * @param {Profile} profile
  * @param {Outcome | undefined} outcome
  * @param {string} typed  The address, as it was typed.
- * @param {boolean} paused  Every profile is paused.
+ * @param {Stopped} stopped
+ * @param {ReadonlySet<string>} broken  Ids of the rows that are not applied.
  * @returns {Answer}
  */
-export function tryAddress(profile, outcome, typed, paused) {
+export function tryAddress(profile, outcome, typed, stopped, broken) {
   if (!typed.trim()) return { text: '', row: null, verdict: '' };
   const url = parseAddress(typed);
   if (!url) {
     return { text: 'Enter an address such as https://example.com/page.', row: null, verdict: '' };
   }
-  const result = profileApplies(profile, url);
+  const result = profileApplies(profile, url, broken);
   const row = profile.filters.find((item) => item.id === result.row);
   const named = row ? `"${row.value.trim()}"` : '';
   switch (result.why) {
     case 'site': {
       const kind = row ? KIND_LABELS[row.kind].toLowerCase() : 'site';
       const match = `the ${kind} ${named} matches`;
-      return coveredAnswer(profile, outcome, match, 'this profile', result, paused);
+      return coveredAnswer(profile, outcome, match, 'this profile', result, stopped);
     }
     case 'everywhere': {
       const match = 'this profile is for every site';
-      return coveredAnswer(profile, outcome, match, 'it', result, paused);
+      return coveredAnswer(profile, outcome, match, 'it', result, stopped);
     }
     case 'excepted':
       return { text: `No: ${named} is left out.`, row: result.row, verdict: 'no' };
-    case 'broken':
-      return { text: 'No: fix the row that shows a problem first.', row: null, verdict: 'no' };
+    case 'broken': {
+      const text = 'No: fix the row that shows a problem first.';
+      return { text, row: result.row, verdict: 'no' };
+    }
     case 'unsure': {
       const text = 'Cannot tell here: a regular expression uses syntax only the browser can check.';
       return { text, row: null, verdict: '' };
