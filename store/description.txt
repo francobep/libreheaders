@@ -1,0 +1,31 @@
+LibreHeaders adds, changes or removes HTTP request and response headers, on the sites you choose and nowhere else.
+
+Put your headers in profiles, switch the profiles on and off, and say where each one applies. A new profile sends nothing until you give it a site.
+
+MADE FOR DAILY WORK
+• Request and response headers: set, append or remove, each line with its own switch.
+• Several profiles on at once. When two change the same header, the higher one wins, and the editor says so.
+• Say where a profile applies: a domain and its subdomains, a URL pattern or a regular expression. "Every site" is there too, as a deliberate choice.
+• Leave a domain out, or apply a profile only to the requests made by the pages of one site.
+• "Test an address" tells you whether a profile would apply to a URL, and which line decides.
+• Over any page, the popup marks the profiles that concern that tab and offers to add its site.
+• Export and import profiles as a file. Pause everything with one switch.
+• Light and dark themes.
+
+YOUR HEADERS ARE SECRETS, AND THEY ARE TREATED THAT WAY
+Header values are often tokens and cookies. LibreHeaders saves your profiles only in encrypted form (AES-256-GCM), under a key made from a passphrase that you choose and that is stored nowhere. You type it once after each browser start; until then no header is changed. While unlocked, the readable copy exists in memory only.
+There is no recovery: if you forget the passphrase, the profiles have to be erased. The protection is as strong as your passphrase. Exported files are your own copy and are not encrypted.
+
+OPEN SOURCE, BUILT TO BE CHECKED
+LibreHeaders is free software under the GNU General Public License, version 3 or later. There is no company account, no advertising and no telemetry behind it.
+• It never sees your traffic: it hands rules to the browser, and the browser applies them.
+• It runs no code in the pages you visit.
+• It makes no network request at all: no analytics, no account, no update check. The browser refuses any request it would make, and the project's own audit forbids every other way out.
+• No build step and no dependencies: what is installed is the source you can read, and each release can be compared file by file with the public repository.
+• The extension's own "About" page says what it does, what the browser keeps it from doing and what only its code keeps it from doing, with links to the source and to the instructions for checking your copy.
+
+WHY IT ASKS FOR ACCESS TO ALL SITES
+The browser changes headers only on sites an extension has access to, and which sites those are is up to you, profile by profile. The same access lets the popup see the address of the tab it is opened over, to offer adding that site; the address is saved only if you add it.
+
+Source code, privacy policy and how to verify a release:
+https://github.com/francobep/libreheaders
